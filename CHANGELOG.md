@@ -23,3 +23,18 @@ This log covers additions and fixes in the CounterParry fork after the GitHub `m
 
 - Android JNI compilation completed for `armeabi-v7a` and `arm64-v8a`; the debug APK was built, installed, and launched on Quest 2. Startup logs showed hand tracking availability and passthrough startup. The headset check did not fully validate hand gestures or all query commands.
 - The Windows OpenXR template changes were inspected but not built.
+
+## 2026-10-31 — Mixed hand/controller input and shared OpenXR implementation
+
+- Updated `agkopenxr.cpp` and `agkopenxr.h` in the generic Android and Windows OpenXR templates from the development tree. The two templates now share the same source and header contents apart from `_ANDROID_` / `_WINDOWS_` platform selection.
+- Android selects input independently per side: a tracked Touch controller retains its pose/buttons while the other side can use tracked hand joints and gestures. Tracking loss clears stale input, and joint-driven sides do not send controller haptics.
+- Added `GetLeftHandTrackingActive()` and `GetRightHandTrackingActive()`, which identify direct hand-joint input separately from controller tracking. `GetHandTrackingActive()` returns whether either side uses direct hand tracking. Hand tracking remains opt-in through `EnableHandTracking()`.
+- Added optional `XR_META_simultaneous_hands_and_controllers` support, including system capability checking and resume/pause calls when enabling/disabling hand tracking. Mixed input depends on runtime support.
+- Synchronized Windows lifecycle/frame/error handling with the current implementation; adapted logging for shared stream expressions, exposed common input-clearing helpers, and guarded Android-only cleanup. Windows exposes the tracking queries but currently returns unsupported/inactive for direct hand tracking and passthrough.
+- Includes the tracked-pose timing correction for eye-height compensation: update the head pose before saving the position used during rotation, retain pending movement while tracking is unavailable, and log the first tracked head height.
+- Validation: copied files match the development versions byte-for-byte. C++17 syntax checks passed on this preparation tree for Android ARM64 and ARMv7 using NDK 27, and for Windows x64 using MinGW GCC 13. Android and Windows files match after normalizing only their platform selection.
+- Limitations: no new APK rebuild/install, headset test, Visual Studio link/build, or Windows VR runtime test. Personal FFVR projects and their app configuration are not included in this GitHub preparation tree. No commit or push performed.
+
+## 2026-10-31 — Generic example comments
+
+- Replaced personal-project references in the Android and Windows OpenXR examples with generic descriptions of forward movement and yaw rotation. This changes comments only.

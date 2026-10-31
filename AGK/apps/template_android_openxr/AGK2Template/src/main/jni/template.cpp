@@ -197,7 +197,7 @@ void buttons()
 	{
 		if (bButton == false) {}
 
-		agkopenxr::MoveZ(0.1f); // Z is used in FFVR
+		agkopenxr::MoveZ(0.1f); // Move forward along the Z axis
 
 		bButton = true;
 	}
@@ -205,7 +205,7 @@ void buttons()
 	{
 		if (bButton == false) {}
 
-		agkopenxr::RotateY(-1); // Y is used in FFVR
+		agkopenxr::RotateY(-1); // Turn around the Y axis
 
 		bButton = true;
 	}

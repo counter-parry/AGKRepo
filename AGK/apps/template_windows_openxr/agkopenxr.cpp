@@ -6,10 +6,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // OpenXR Tutorial for Khronos Group
 
-#ifndef _WINDOWS_
+// Select the platform for this template. Keep the implementation below synchronized.
 #define _WINDOWS_
-#endif
-//#define _ANDROID_
 
 #ifndef _CPP_AGK_OPENXR_
 #define _CPP_AGK_OPENXR_
@@ -92,7 +90,6 @@
 #endif
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
-#include <openxr/fb_passthrough.h>
 #endif
 
 // GL FUNCTION POINTERS /////////////////////////////////////////////////////////////////////////////////
@@ -139,12 +136,13 @@ extern "C"
 
 // XR MESSAGE ///////////////////////////////////////////////////////////////////////////////////////////
 #ifdef _WINDOWS_
-void XR_MESSAGE(std::string Message)
+void WriteXRMessage(std::string Message)
 {    
     Message = Message + "\n";
     std::cout << Message;  // Print the message to the console
     OutputDebugStringA(Message.c_str());
 }
+#define XR_MESSAGE(...) do { std::ostringstream agkXRMessageStream; agkXRMessageStream << __VA_ARGS__; WriteXRMessage(agkXRMessageStream.str()); } while (false)
 #endif
 
 #ifdef _ANDROID_
@@ -165,7 +163,11 @@ PFN_xrDestroyPassthroughFB         g_xrDestroyPassthroughFB = nullptr;
 PFN_xrPassthroughStartFB           g_xrPassthroughStartFB = nullptr;
 PFN_xrCreatePassthroughLayerFB     g_xrCreatePassthroughLayerFB = nullptr;
 PFN_xrDestroyPassthroughLayerFB    g_xrDestroyPassthroughLayerFB = nullptr;
+PFN_xrCreateHandTrackerEXT         g_xrCreateHandTrackerEXT = nullptr;
+PFN_xrDestroyHandTrackerEXT        g_xrDestroyHandTrackerEXT = nullptr;
+PFN_xrLocateHandJointsEXT          g_xrLocateHandJointsEXT = nullptr;
 bool                               g_PassthroughSupported = false;
+bool                               g_HandTrackingExtensionSupported = false;
 #endif
 
 // APP STATUS ///////////////////////////////////////////////////////////////////////////////////////////
@@ -533,7 +535,13 @@ namespace agkopenxr
                     if (a == 11) CreateSwapchains();
                     if (a == 12) CreateAGKEnviroment();
 
-                    if (getopenxrstatus() == Failed_Status) return 0;
+                    if (getopenxrstatus() == Failed_Status)
+                    {
+                        XR_MESSAGE("OpenXR initialization failed; releasing partially created resources.");
+                        End();
+                        setopenxrstatus(Failed_Status);
+                        return 0;
+                    }
                 }
 
                 setopenxrstatus(Stage_4_OpenXR_Active_Status);
@@ -558,6 +566,11 @@ namespace agkopenxr
 
                     PollSystemEvents();
                     PollEvents();
+                    if (getopenxrstatus() != Stage_4_OpenXR_Active_Status)
+                    {
+                        m_Updated = false;
+                        return;
+                    }
 
                     if (m_sessionRunning)
                     {   
@@ -615,18 +628,19 @@ namespace agkopenxr
         void End()
         {
             XR_MESSAGE("openxr end");
+            const eAppStatus previousStatus = getopenxrstatus();
+            m_applicationRunning = false;
+            m_sessionRunning = false;
+            m_Updated = false;
 
-            if (getopenxrstatus()      == Stage_4_OpenXR_Active_Status &&
-                getwindowinitialised() == Window_Initialised           )
-            {
-                DestroyAGKEnviroment();
-                DestroySwapchains();
-                DestroyReferenceSpace();
-                DestroySession();
-                DestroyInstance();
-         
-                setopenxrstatus(Shutdown_Status);
-            }
+            DestroyAGKEnviroment();
+            DestroySwapchains();
+            DestroyReferenceSpace();
+            DestroySession();
+            DestroyActionSet();
+            DestroyInstance();
+
+            setopenxrstatus(previousStatus == Failed_Status ? Failed_Status : Shutdown_Status);
         }
 
         void SetPosition(float X, float Y, float Z)
@@ -711,6 +725,77 @@ namespace agkopenxr
 			return g_PassthroughSupported ? 1 : 0;
 		}
 
+		bool IsHandTrackingSupported()
+		{
+			return g_HandTrackingExtensionSupported &&
+				(m_handTrackers[0] != XR_NULL_HANDLE || m_handTrackers[1] != XR_NULL_HANDLE);
+		}
+
+		bool GetPassthroughActive()
+		{
+			return g_PassthroughSupported && g_passthrough != XR_NULL_HANDLE &&
+				g_passthroughLayer != XR_NULL_HANDLE;
+		}
+
+		// Enable per-hand fallback to joint tracking while held controllers keep their inputs.
+		int EnableHandTracking()
+		{
+			if (!g_HandTrackingExtensionSupported ||
+				(m_handTrackers[0] == XR_NULL_HANDLE && m_handTrackers[1] == XR_NULL_HANDLE))
+			{
+				XR_MESSAGE("EnableHandTracking: XR_EXT_hand_tracking is not available.");
+				return 0;
+			}
+
+            if (!m_HandTrackingEnabled && m_SimultaneousSupported)
+            {
+                PFN_xrResumeSimultaneousHandsAndControllersTrackingMETA resume = nullptr;
+                XrSystemSimultaneousHandsAndControllersPropertiesMETA simultaneous{XR_TYPE_SYSTEM_SIMULTANEOUS_HANDS_AND_CONTROLLERS_PROPERTIES_META};
+                XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES};
+                properties.next = &simultaneous;
+                if (XR_FAILED(xrGetSystemProperties(m_instance, m_systemID, &properties)) ||
+                    !simultaneous.supportsSimultaneousHandsAndControllers ||
+                    XR_FAILED(xrGetInstanceProcAddr(m_instance, "xrResumeSimultaneousHandsAndControllersTrackingMETA", (PFN_xrVoidFunction *)&resume)) || !resume)
+                {
+                    XR_MESSAGE("Simultaneous hands/controllers unavailable on this system.");
+                    return 0;
+                }
+                XrSimultaneousHandsAndControllersTrackingResumeInfoMETA info{XR_TYPE_SIMULTANEOUS_HANDS_AND_CONTROLLERS_TRACKING_RESUME_INFO_META};
+                if (XR_FAILED(resume(m_session, &info))) return 0;
+            }
+			m_HandTrackingEnabled = true;
+			XR_MESSAGE("EnableHandTracking: direct hand tracking enabled.");
+			return 1;
+		}
+
+		void DisableHandTracking()
+		{
+            if (m_HandTrackingEnabled && m_SimultaneousSupported)
+            {
+                PFN_xrPauseSimultaneousHandsAndControllersTrackingMETA pause = nullptr;
+                if (XR_SUCCEEDED(xrGetInstanceProcAddr(m_instance, "xrPauseSimultaneousHandsAndControllersTrackingMETA", (PFN_xrVoidFunction *)&pause)) && pause)
+                {
+                    XrSimultaneousHandsAndControllersTrackingPauseInfoMETA info{XR_TYPE_SIMULTANEOUS_HANDS_AND_CONTROLLERS_TRACKING_PAUSE_INFO_META};
+                    if (XR_FAILED(pause(m_session, &info))) XR_MESSAGE("Could not pause simultaneous hands/controllers.");
+                }
+            }
+			m_HandTrackingEnabled = false;
+            m_HandTrackingActive[0] = m_HandTrackingActive[1] = false;
+			SetHandUnavailable(0);
+			SetHandUnavailable(1);
+			XR_MESSAGE("DisableHandTracking: using controller action input.");
+		}
+
+		// True only when direct hand tracking is enabled and at least one hand
+		// currently has a tracked palm pose.
+		bool GetHandTrackingActive()
+		{
+			return GetLeftHandTrackingActive() || GetRightHandTrackingActive();
+		}
+
+        bool GetLeftHandTrackingActive() { return m_HandTrackingEnabled && m_HandTrackingActive[0]; }
+        bool GetRightHandTrackingActive() { return m_HandTrackingEnabled && m_HandTrackingActive[1]; }
+
 		// Create passthrough and layer, start passthrough. Expects m_session (XrSession) to be valid.
 		int EnablePassthrough()
 		{
@@ -728,27 +813,31 @@ namespace agkopenxr
 				return 1;
 			}
 
-			// Switch environment blend mode so passthrough becomes visible
-			if (m_environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND)
+			if (m_session == XR_NULL_HANDLE || m_instance == XR_NULL_HANDLE)
 			{
-				XR_MESSAGE("EnablePassthrough: switching blend mode to XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND.");
-				m_environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+				XR_MESSAGE("EnablePassthrough: OpenXR instance/session is not ready.");
+				return 0;
 			}
-
-			// Resolve function pointers (safe even if already resolved)
-			xrGetInstanceProcAddr(m_instance, "xrCreatePassthroughFB",      (PFN_xrVoidFunction*)&g_xrCreatePassthroughFB);
-			xrGetInstanceProcAddr(m_instance, "xrDestroyPassthroughFB",     (PFN_xrVoidFunction*)&g_xrDestroyPassthroughFB);
-			xrGetInstanceProcAddr(m_instance, "xrPassthroughStartFB",       (PFN_xrVoidFunction*)&g_xrPassthroughStartFB);
-			xrGetInstanceProcAddr(m_instance, "xrCreatePassthroughLayerFB", (PFN_xrVoidFunction*)&g_xrCreatePassthroughLayerFB);
-			xrGetInstanceProcAddr(m_instance, "xrDestroyPassthroughLayerFB",(PFN_xrVoidFunction*)&g_xrDestroyPassthroughLayerFB);
+			// Resolve every required entry point before invoking any extension function.
+			if (xrGetInstanceProcAddr(m_instance, "xrCreatePassthroughFB", (PFN_xrVoidFunction*)&g_xrCreatePassthroughFB) != XR_SUCCESS ||
+				xrGetInstanceProcAddr(m_instance, "xrDestroyPassthroughFB", (PFN_xrVoidFunction*)&g_xrDestroyPassthroughFB) != XR_SUCCESS ||
+				xrGetInstanceProcAddr(m_instance, "xrPassthroughStartFB", (PFN_xrVoidFunction*)&g_xrPassthroughStartFB) != XR_SUCCESS ||
+				xrGetInstanceProcAddr(m_instance, "xrCreatePassthroughLayerFB", (PFN_xrVoidFunction*)&g_xrCreatePassthroughLayerFB) != XR_SUCCESS ||
+				xrGetInstanceProcAddr(m_instance, "xrDestroyPassthroughLayerFB", (PFN_xrVoidFunction*)&g_xrDestroyPassthroughLayerFB) != XR_SUCCESS ||
+				!g_xrCreatePassthroughFB || !g_xrDestroyPassthroughFB || !g_xrPassthroughStartFB ||
+				!g_xrCreatePassthroughLayerFB || !g_xrDestroyPassthroughLayerFB)
+			{
+				XR_MESSAGE("EnablePassthrough: required passthrough entry points are unavailable.");
+				return 0;
+			}
 
 			// Create passthrough
 			XrPassthroughCreateInfoFB passthroughCI{XR_TYPE_PASSTHROUGH_CREATE_INFO_FB};
 			XrResult result = g_xrCreatePassthroughFB(m_session, &passthroughCI, &g_passthrough);
 
-			if (result != XR_SUCCESS)
+			if (XR_FAILED(result))
 			{
-				XR_MESSAGE("EnablePassthrough: xrCreatePassthroughFB failed.");
+				XR_MESSAGE("EnablePassthrough: xrCreatePassthroughFB failed (" << result << ").");
 				g_passthrough = XR_NULL_HANDLE;
 				return 0;
 			}
@@ -761,12 +850,15 @@ namespace agkopenxr
 
 			result = g_xrCreatePassthroughLayerFB(m_session, &layerCI, &g_passthroughLayer);
 
-			if (result != XR_SUCCESS)
+			if (XR_FAILED(result))
 			{
-				XR_MESSAGE("EnablePassthrough: xrCreatePassthroughLayerFB failed.");
+				XR_MESSAGE("EnablePassthrough: xrCreatePassthroughLayerFB failed (" << result << ").");
 				
 				if (g_xrDestroyPassthroughFB && g_passthrough != XR_NULL_HANDLE)
-					g_xrDestroyPassthroughFB(g_passthrough);
+				{
+					const XrResult cleanupResult = g_xrDestroyPassthroughFB(g_passthrough);
+					if (XR_FAILED(cleanupResult)) XR_MESSAGE("EnablePassthrough: cleanup destroy failed (" << cleanupResult << ").");
+				}
 
 				g_passthrough = XR_NULL_HANDLE;
 				g_passthroughLayer = XR_NULL_HANDLE;
@@ -774,16 +866,20 @@ namespace agkopenxr
 			}
 
 			// Start passthrough
-			if (g_xrPassthroughStartFB)
+			result = g_xrPassthroughStartFB(g_passthrough);
+			if (XR_FAILED(result))
 			{
-				g_xrPassthroughStartFB(g_passthrough);
-				XR_MESSAGE("EnablePassthrough: started passthrough successfully.");
-			}
-			else
-			{
-				XR_MESSAGE("EnablePassthrough: xrPassthroughStartFB not available.");
+				XR_MESSAGE("EnablePassthrough: xrPassthroughStartFB failed (" << result << ").");
+				XrResult cleanupResult = g_xrDestroyPassthroughLayerFB(g_passthroughLayer);
+				if (XR_FAILED(cleanupResult)) XR_MESSAGE("EnablePassthrough: layer cleanup failed (" << cleanupResult << ").");
+				cleanupResult = g_xrDestroyPassthroughFB(g_passthrough);
+				if (XR_FAILED(cleanupResult)) XR_MESSAGE("EnablePassthrough: object cleanup failed (" << cleanupResult << ").");
+				g_passthroughLayer = XR_NULL_HANDLE;
+				g_passthrough = XR_NULL_HANDLE;
+				return 0;
 			}
 
+			XR_MESSAGE("EnablePassthrough: started passthrough successfully.");
 			return 1;
 		}
 
@@ -795,23 +891,21 @@ namespace agkopenxr
 			
 			if (g_passthroughLayer != XR_NULL_HANDLE && g_xrDestroyPassthroughLayerFB)
 			{
-				g_xrDestroyPassthroughLayerFB(g_passthroughLayer);
+				const XrResult destroyResult = g_xrDestroyPassthroughLayerFB(g_passthroughLayer);
+				if (XR_FAILED(destroyResult)) XR_MESSAGE("DisablePassthrough: layer destroy failed (" << destroyResult << ").");
 				g_passthroughLayer = XR_NULL_HANDLE;
 				XR_MESSAGE("DisablePassthrough: destroyed passthrough layer.");
 			}
 			if (g_passthrough != XR_NULL_HANDLE && g_xrDestroyPassthroughFB)
 			{
-				g_xrDestroyPassthroughFB(g_passthrough);
+				const XrResult destroyResult = g_xrDestroyPassthroughFB(g_passthrough);
+				if (XR_FAILED(destroyResult)) XR_MESSAGE("DisablePassthrough: object destroy failed (" << destroyResult << ").");
 				g_passthrough = XR_NULL_HANDLE;
 				XR_MESSAGE("DisablePassthrough: destroyed passthrough object.");
 			}
 			
-			// Restore environment blend mode to opaque so the real-world camera is no longer visible
-            if (m_environmentBlendMode == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND)
-            {
-                m_environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-                XR_MESSAGE("DisablePassthrough: restored m_environmentBlendMode to OPAQUE.");
-            }
+			// Meta Quest requires XR_ENVIRONMENT_BLEND_MODE_OPAQUE even when
+			// passthrough is submitted as a composition layer.
 		}
 		#endif
 
@@ -839,13 +933,12 @@ namespace agkopenxr
             // Add additional instance layers/extensions that the application wants.
             // Add both required and requested instance extensions.
             {
-                m_instanceExtensions.push_back(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
                 #ifdef _WINDOWS_
+                m_instanceExtensions.push_back(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
                 m_instanceExtensions.push_back(XR_KHR_OPENGL_ENABLE_EXTENSION_NAME);
                 #endif      
                 #ifdef _ANDROID_
                 m_instanceExtensions.push_back(XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME);
-                m_instanceExtensions.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
 				#endif      
             }
 
@@ -871,26 +964,57 @@ namespace agkopenxr
                 return;
             }
 			
-			// Get all the Instance Extensions from the OpenXR instance.
-            //uint32_t extensionCount = 0;
-            //std::vector<XrExtensionProperties> extensionProperties;
-            //result = xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
-            
+			// Get all instance extensions exposed by the OpenXR runtime.
 			uint32_t extensionCount = 0;
-			xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
+			result = xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
+			if (result != XR_SUCCESS)
+			{
+				setopenxrstatus(Failed_Status);
+				XR_MESSAGE("Create Instance: Failed to enumerate InstanceExtensionProperties.");
+				return;
+			}
+
 			std::vector<XrExtensionProperties> extensionProperties(extensionCount, {XR_TYPE_EXTENSION_PROPERTIES});
-			xrEnumerateInstanceExtensionProperties(nullptr, extensionCount, &extensionCount, extensionProperties.data());
+			result = xrEnumerateInstanceExtensionProperties(nullptr, extensionCount, &extensionCount, extensionProperties.data());
+			if (result != XR_SUCCESS)
+			{
+				setopenxrstatus(Failed_Status);
+				XR_MESSAGE("Create Instance: Failed to enumerate InstanceExtensionProperties.");
+				return;
+			}
 
             #ifdef _ANDROID_
 			#ifdef XR_FB_passthrough
+			g_PassthroughSupported = false;
+			g_HandTrackingExtensionSupported = false;
+            m_SimultaneousSupported = false;
 			for (auto &ext : extensionProperties)
 			{
+                if (strcmp(ext.extensionName, XR_META_SIMULTANEOUS_HANDS_AND_CONTROLLERS_EXTENSION_NAME) == 0)
+                {
+                    m_SimultaneousSupported = true;
+                    m_instanceExtensions.push_back(XR_META_SIMULTANEOUS_HANDS_AND_CONTROLLERS_EXTENSION_NAME);
+                }
+				if (strcmp(ext.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0)
+				{
+					g_HandTrackingExtensionSupported = true;
+					m_instanceExtensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+					XR_MESSAGE("XR_EXT_hand_tracking is supported; enabling direct hand tracking.");
+				}
 				if (strcmp(ext.extensionName, XR_FB_PASSTHROUGH_EXTENSION_NAME) == 0)
 				{
-					XR_MESSAGE("XR_FB_passthrough extension supported.");
 					g_PassthroughSupported = true;
-					break;
+					m_instanceExtensions.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
+					XR_MESSAGE("XR_FB_passthrough extension supported; enabling optional passthrough support.");
 				}
+			}
+			if (!g_PassthroughSupported)
+			{
+				XR_MESSAGE("XR_FB_passthrough is unavailable; continuing without optional passthrough support.");
+			}
+			if (!g_HandTrackingExtensionSupported)
+			{
+				XR_MESSAGE("XR_EXT_hand_tracking is unavailable; hand-only input will not be available on this runtime.");
 			}
 			#endif
             #endif          
@@ -915,24 +1039,6 @@ namespace agkopenxr
 
  
 			
-            if (result != XR_SUCCESS)
-            {
-                setopenxrstatus(Failed_Status);
-                XR_MESSAGE("Create Instance: Failed to enumerate InstanceExtensionProperties.");
-                return;
-            }
-
-            extensionProperties.resize(extensionCount, {XR_TYPE_EXTENSION_PROPERTIES});
-            
-            result = xrEnumerateInstanceExtensionProperties(nullptr, extensionCount, &extensionCount, extensionProperties.data());
-            
-            if (result != XR_SUCCESS)
-            {
-                setopenxrstatus(Failed_Status);
-                XR_MESSAGE("Create Instance: Failed to enumerate InstanceExtensionProperties.");
-                return;
-            }
-
             // Check the requested Instance Extensions against the ones from the OpenXR runtime.
             // If an extension is found add it to Active Instance Extensions.
             // Log error if the Instance Extension is not found.
@@ -960,6 +1066,7 @@ namespace agkopenxr
                     std::string message = sStr.str();
                     XR_MESSAGE(message);
 
+                    setopenxrstatus(Failed_Status);
                     return;
                 }
             }
@@ -974,10 +1081,10 @@ namespace agkopenxr
             instanceCI.enabledExtensionNames = m_activeInstanceExtensions.data();
             result = xrCreateInstance(&instanceCI, &m_instance);
             
-            if (result != XR_SUCCESS)
+            if (result != XR_SUCCESS || m_instance == XR_NULL_HANDLE)
             {
                 setopenxrstatus(Failed_Status);
-                XR_MESSAGE("Create Instance: Failed to create Instance.");
+                XR_MESSAGE("Create Instance: Failed to create a valid OpenXR instance.");
                 return;
             }
 
@@ -987,6 +1094,13 @@ namespace agkopenxr
         void GetInstanceProperties()
         {
             XR_MESSAGE("-- Get Instance Properties: Start -----------------------------------");
+
+            if (m_instance == XR_NULL_HANDLE)
+            {
+                setopenxrstatus(Failed_Status);
+                XR_MESSAGE("Get Instance Properties: Skipping query because no valid XrInstance exists.");
+                return;
+            }
 
             // Get the instance's properties and log the runtime name and version.
             XrInstanceProperties instanceProperties{XR_TYPE_INSTANCE_PROPERTIES};
@@ -1068,7 +1182,7 @@ namespace agkopenxr
                 return;
             }
 
-            auto CreateAction = [this](XrAction &xrAction, const char *name, XrActionType xrActionType, std::vector<const char *> subaction_paths = {}) -> void
+            auto CreateAction = [this](XrAction &xrAction, const char *name, XrActionType xrActionType, std::vector<const char *> subaction_paths = {}) -> bool
             {
                 XrActionCreateInfo actionCI{XR_TYPE_ACTION_CREATE_INFO};
                 // The type of action: float input, pose, haptic output etc.
@@ -1077,7 +1191,14 @@ namespace agkopenxr
                 std::vector<XrPath> subaction_xrpaths;
                 for (auto p : subaction_paths)
                 {
-                    subaction_xrpaths.push_back(CreateXrPath(p));
+                    XrPath path = CreateXrPath(p);
+                    if (path == XR_NULL_PATH)
+                    {
+                        setopenxrstatus(Failed_Status);
+                        XR_MESSAGE("Create Action: invalid subaction path for " << name << ".");
+                        return false;
+                    }
+                    subaction_xrpaths.push_back(path);
                 }
                 actionCI.countSubactionPaths = (uint32_t)subaction_xrpaths.size();
                 actionCI.subactionPaths = subaction_xrpaths.data();
@@ -1090,33 +1211,40 @@ namespace agkopenxr
                 if (result != XR_SUCCESS)
                 {
                     setopenxrstatus(Failed_Status);
-                    XR_MESSAGE("Create Action Set: Failed to create Action.");
-                    return;
+                    XR_MESSAGE("Failed to create action " << name << " (result " << result << ").");
+                    return false;
                 }
+                return true;
             };
 
             // Creating button actions for left and right hand controllers
-            CreateAction(m_palmPoseAction, "palm-pose", XR_ACTION_TYPE_POSE_INPUT, {"/user/hand/left", "/user/hand/right"});
+            if (!CreateAction(m_palmPoseAction, "palm-pose", XR_ACTION_TYPE_POSE_INPUT, {"/user/hand/left", "/user/hand/right"})) return;
             
-            CreateAction(m_LeftHand_X_Button_Action, "left_x_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/left"});
-            CreateAction(m_LeftHand_Y_Button_Action, "left_y_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/left"});
-            CreateAction(m_LeftHand_Trigger_Button_Action, "left_trigger", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/left"});
-            CreateAction(m_LeftHand_Grip_Button_Action, "left_grip", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/left"});
-            CreateAction(m_LeftHand_Thumbstick_Action, "left_thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, {"/user/hand/left"});
-            CreateAction(m_LeftHand_Thumbstick_Click_Action, "left_thumbstick_click", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/left"});
-            CreateAction(m_LeftHand_Buzz_Action, "left_buzz", XR_ACTION_TYPE_VIBRATION_OUTPUT, {"/user/hand/left"});
+            if (!CreateAction(m_LeftHand_X_Button_Action, "left_x_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/left"})) return;
+            if (!CreateAction(m_LeftHand_Y_Button_Action, "left_y_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/left"})) return;
+            if (!CreateAction(m_LeftHand_Trigger_Button_Action, "left_trigger", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/left"})) return;
+            if (!CreateAction(m_LeftHand_Grip_Button_Action, "left_grip", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/left"})) return;
+            if (!CreateAction(m_LeftHand_Thumbstick_Action, "left_thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, {"/user/hand/left"})) return;
+            if (!CreateAction(m_LeftHand_Thumbstick_Click_Action, "left_thumbstick_click", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/left"})) return;
+            if (!CreateAction(m_LeftHand_Buzz_Action, "left_buzz", XR_ACTION_TYPE_VIBRATION_OUTPUT, {"/user/hand/left"})) return;
 
-            CreateAction(m_RightHand_A_Button_Action, "right_a_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/right"});
-            CreateAction(m_RightHand_B_Button_Action, "right_b_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/right"});
-            CreateAction(m_RightHand_Trigger_Button_Action, "right_trigger", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/right"});
-            CreateAction(m_RightHand_Grip_Button_Action, "right_grip", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/right"});
-            CreateAction(m_RightHand_Thumbstick_Action, "right_thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, {"/user/hand/right"});
-            CreateAction(m_RightHand_Thumbstick_Click_Action, "right_thumbstick_click", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/right"});
-            CreateAction(m_RightHand_Buzz_Action, "right_buzz", XR_ACTION_TYPE_VIBRATION_OUTPUT, {"/user/hand/right"});
+            if (!CreateAction(m_RightHand_A_Button_Action, "right_a_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/right"})) return;
+            if (!CreateAction(m_RightHand_B_Button_Action, "right_b_button", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/right"})) return;
+            if (!CreateAction(m_RightHand_Trigger_Button_Action, "right_trigger", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/right"})) return;
+            if (!CreateAction(m_RightHand_Grip_Button_Action, "right_grip", XR_ACTION_TYPE_FLOAT_INPUT, {"/user/hand/right"})) return;
+            if (!CreateAction(m_RightHand_Thumbstick_Action, "right_thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, {"/user/hand/right"})) return;
+            if (!CreateAction(m_RightHand_Thumbstick_Click_Action, "right_thumbstick_click", XR_ACTION_TYPE_BOOLEAN_INPUT, {"/user/hand/right"})) return;
+            if (!CreateAction(m_RightHand_Buzz_Action, "right_buzz", XR_ACTION_TYPE_VIBRATION_OUTPUT, {"/user/hand/right"})) return;
 
             // For later convenience we create the XrPaths for the subaction path names.
             m_handPaths[0] = CreateXrPath("/user/hand/left");
             m_handPaths[1] = CreateXrPath("/user/hand/right");
+            if (m_handPaths[0] == XR_NULL_PATH || m_handPaths[1] == XR_NULL_PATH)
+            {
+                setopenxrstatus(Failed_Status);
+                XR_MESSAGE("Failed to create OpenXR hand subaction paths.");
+                return;
+            }
 
             XR_MESSAGE("-- Create Action Set: End -------------------------------------------------");
         }
@@ -1130,6 +1258,16 @@ namespace agkopenxr
                 // The application can call xrSuggestInteractionProfileBindings once per interaction profile that it supports.
                 XrInteractionProfileSuggestedBinding interactionProfileSuggestedBinding{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
                 interactionProfileSuggestedBinding.interactionProfile = CreateXrPath(profile_path);
+                if (interactionProfileSuggestedBinding.interactionProfile == XR_NULL_PATH)
+                    return false;
+                for (const XrActionSuggestedBinding &binding : bindings)
+                {
+                    if (binding.action == XR_NULL_HANDLE || binding.binding == XR_NULL_PATH)
+                    {
+                        XR_MESSAGE("Invalid action or binding path for interaction profile " << profile_path << ".");
+                        return false;
+                    }
+                }
                 interactionProfileSuggestedBinding.suggestedBindings = bindings.data();
                 interactionProfileSuggestedBinding.countSuggestedBindings = (uint32_t)bindings.size();
                 if (xrSuggestInteractionProfileBindings(m_instance, &interactionProfileSuggestedBinding) == XrResult::XR_SUCCESS)
@@ -1206,6 +1344,12 @@ namespace agkopenxr
                 XR_MESSAGE("Failed to enumerate View Configurations.");
                 return;
             }
+            if (viewConfigurationCount == 0)
+            {
+                setopenxrstatus(Failed_Status);
+                XR_MESSAGE("Runtime returned no view configurations.");
+                return;
+            }
 
             m_viewConfigurations.resize(viewConfigurationCount);
             result = xrEnumerateViewConfigurations(m_instance, m_systemID, viewConfigurationCount, &viewConfigurationCount, m_viewConfigurations.data());
@@ -1231,8 +1375,9 @@ namespace agkopenxr
 
             if (m_viewConfiguration == XR_VIEW_CONFIGURATION_TYPE_MAX_ENUM)
             {
-                XR_MESSAGE("Failed to find a view configuration type. Defaulting to XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO.");
-                m_viewConfiguration = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                setopenxrstatus(Failed_Status);
+                XR_MESSAGE("Runtime has no supported mono or stereo view configuration.");
+                return;
             }
 
             // Gets the View Configuration Views. The first call gets the count of the array that will be returned. The next call fills out the array.
@@ -1245,6 +1390,12 @@ namespace agkopenxr
                 XR_MESSAGE("Failed to enumerate ViewConfiguration Views.");
                 return;
             }
+            if (viewConfigurationViewCount == 0)
+            {
+                setopenxrstatus(Failed_Status);
+                XR_MESSAGE("Runtime returned no views for the selected view configuration.");
+                return;
+            }
 
             m_viewConfigurationViews.resize(viewConfigurationViewCount, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
             result = xrEnumerateViewConfigurationViews(m_instance, m_systemID, m_viewConfiguration, viewConfigurationViewCount, &viewConfigurationViewCount, m_viewConfigurationViews.data());
@@ -1255,7 +1406,6 @@ namespace agkopenxr
                 XR_MESSAGE("Failed to enumerate ViewConfiguration Views.");
                 return;
             }
-
             XR_MESSAGE("-- Get View Config: End ---------------------------------------------------");
         }
 
@@ -1271,6 +1421,12 @@ namespace agkopenxr
             {
                 setopenxrstatus(Failed_Status);
                 XR_MESSAGE("Failed to enumerate EnvironmentBlend Modes.");
+                return;
+            }
+            if (environmentBlendModeCount == 0)
+            {
+                setopenxrstatus(Failed_Status);
+                XR_MESSAGE("Runtime returned no environment blend modes.");
                 return;
             }
 
@@ -1295,8 +1451,9 @@ namespace agkopenxr
             }
             if (m_environmentBlendMode == XR_ENVIRONMENT_BLEND_MODE_MAX_ENUM)
             {
-                XR_MESSAGE("Failed to find a compatible blend mode. Defaulting to XR_ENVIRONMENT_BLEND_MODE_OPAQUE.");
-                m_environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+                setopenxrstatus(Failed_Status);
+                XR_MESSAGE("Runtime has no supported environment blend mode.");
+                return;
             }
 			
             #ifdef _ANDROID_
@@ -1351,6 +1508,7 @@ namespace agkopenxr
         #ifdef _ANDROID_
         PFN_xrGetOpenGLESGraphicsRequirementsKHR xrGetOpenGLESGraphicsRequirementsKHR = nullptr;
         XrGraphicsBindingOpenGLESAndroidKHR graphicsBinding{};
+        XrHandTrackerEXT m_handTrackers[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
         #endif
 
         void *GetGraphicsBinding()
@@ -1450,6 +1608,7 @@ namespace agkopenxr
                 XR_MESSAGE("Create Session: Failed to get graphics requirements for OpenGL.");
                 return;
             }
+
             #endif
 
             #ifdef _ANDROID_
@@ -1479,6 +1638,11 @@ namespace agkopenxr
 
             // Fill out the XrSessionCreateInfo structure and create an XrSession.
             sessionCI.next        = GetGraphicsBinding();
+            if (getopenxrstatus() == Failed_Status)
+            {
+                XR_MESSAGE("Create Session: graphics binding is invalid; skipping xrCreateSession.");
+                return;
+            }
             sessionCI.createFlags = 0;
             sessionCI.systemId    = m_systemID;
 
@@ -1490,48 +1654,201 @@ namespace agkopenxr
                 XR_MESSAGE("Create Session: Failed to create Session.");
                 return;
             }
-			
+
             #ifdef _ANDROID_
+            CreateHandTrackers();
+            #endif
+			
+			#ifdef _ANDROID_
 			#ifdef XR_FB_passthrough
 			if (g_PassthroughSupported)
 			{
-				xrGetInstanceProcAddr(m_instance, "xrCreatePassthroughFB", (PFN_xrVoidFunction*)&g_xrCreatePassthroughFB);
-				xrGetInstanceProcAddr(m_instance, "xrDestroyPassthroughFB", (PFN_xrVoidFunction*)&g_xrDestroyPassthroughFB);
-				xrGetInstanceProcAddr(m_instance, "xrPassthroughStartFB", (PFN_xrVoidFunction*)&g_xrPassthroughStartFB);
-				xrGetInstanceProcAddr(m_instance, "xrCreatePassthroughLayerFB", (PFN_xrVoidFunction*)&g_xrCreatePassthroughLayerFB);
-				xrGetInstanceProcAddr(m_instance, "xrDestroyPassthroughLayerFB", (PFN_xrVoidFunction*)&g_xrDestroyPassthroughLayerFB);
+				XR_MESSAGE("Passthrough extension supported; entry points will be resolved when enabled.");
 
-				XR_MESSAGE("Passthrough extension supported — functions loaded, but passthrough NOT created yet.");
 
-				/*XrPassthroughCreateInfoFB passthroughCI{XR_TYPE_PASSTHROUGH_CREATE_INFO_FB};
-				XrResult resultPT = g_xrCreatePassthroughFB(m_session, &passthroughCI, &g_passthrough);
-				if (resultPT == XR_SUCCESS)
-				{
-					XrPassthroughLayerCreateInfoFB layerCI{XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB};
-					layerCI.passthrough = g_passthrough;
-					layerCI.flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
-					layerCI.purpose = XR_PASSTHROUGH_LAYER_PURPOSE_RECONSTRUCTION_FB;
-
-					resultPT = g_xrCreatePassthroughLayerFB(m_session, &layerCI, &g_passthroughLayer);
-					if (resultPT == XR_SUCCESS)
-					{
-						g_xrPassthroughStartFB(g_passthrough);
-						XR_MESSAGE("Passthrough started successfully.");
-					}
-					else
-					{
-						XR_MESSAGE("Failed to create passthrough layer.");
-					}
-				}
-				else
-				{
-					XR_MESSAGE("Failed to create passthrough instance.");
-				}*/
 			}
 			#endif
             #endif      
 
             XR_MESSAGE("-- Create Session: End -----------------------------------------------------------");
+        }
+
+        #ifdef _ANDROID_
+        void CreateHandTrackers()
+        {
+            g_xrCreateHandTrackerEXT = nullptr;
+            g_xrDestroyHandTrackerEXT = nullptr;
+            g_xrLocateHandJointsEXT = nullptr;
+            if (!g_HandTrackingExtensionSupported) return;
+
+            if (xrGetInstanceProcAddr(m_instance, "xrCreateHandTrackerEXT", (PFN_xrVoidFunction *)&g_xrCreateHandTrackerEXT) != XR_SUCCESS ||
+                xrGetInstanceProcAddr(m_instance, "xrDestroyHandTrackerEXT", (PFN_xrVoidFunction *)&g_xrDestroyHandTrackerEXT) != XR_SUCCESS ||
+                xrGetInstanceProcAddr(m_instance, "xrLocateHandJointsEXT", (PFN_xrVoidFunction *)&g_xrLocateHandJointsEXT) != XR_SUCCESS ||
+                !g_xrCreateHandTrackerEXT || !g_xrDestroyHandTrackerEXT || !g_xrLocateHandJointsEXT)
+            {
+                XR_MESSAGE("XR_EXT_hand_tracking is enabled but its function pointers are unavailable.");
+                g_HandTrackingExtensionSupported = false;
+                return;
+            }
+
+            for (int hand = 0; hand < 2; ++hand)
+            {
+                XrHandTrackerCreateInfoEXT createInfo{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+                createInfo.hand = hand == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+                createInfo.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+                XrResult result = g_xrCreateHandTrackerEXT(m_session, &createInfo, &m_handTrackers[hand]);
+                if (result != XR_SUCCESS)
+                {
+                    m_handTrackers[hand] = XR_NULL_HANDLE;
+                    XR_MESSAGE("Could not create hand tracker " << hand << " (result " << result << ").");
+                }
+            }
+            XR_MESSAGE("Direct OpenXR hand tracking is " << (m_handTrackers[0] != XR_NULL_HANDLE || m_handTrackers[1] != XR_NULL_HANDLE ? "available." : "not available on this runtime."));
+        }
+
+        void PollHandTracking(XrTime predictedTime)
+        {
+            if (!g_xrLocateHandJointsEXT) return;
+
+            for (int hand = 0; hand < 2; ++hand)
+            {
+                // A held controller owns this side; hand joints must not overwrite it.
+                XrInteractionProfileState profile{XR_TYPE_INTERACTION_PROFILE_STATE};
+                if ((hand == 0 ? m_LeftResponding : m_RightResponding) &&
+                    XR_SUCCEEDED(xrGetCurrentInteractionProfile(m_session, m_handPaths[hand], &profile)) &&
+                    profile.interactionProfile == CreateXrPath("/interaction_profiles/oculus/touch_controller")) continue;
+                SetHandUnavailable(hand);
+                if (m_handTrackers[hand] == XR_NULL_HANDLE) continue;
+
+                XrHandJointLocationEXT joints[XR_HAND_JOINT_COUNT_EXT] = {};
+                XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+                locations.jointCount = XR_HAND_JOINT_COUNT_EXT;
+                locations.jointLocations = joints;
+                XrHandJointsLocateInfoEXT locateInfo{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+                locateInfo.baseSpace = m_WorldSpace;
+                locateInfo.time = predictedTime;
+
+                XrResult result = g_xrLocateHandJointsEXT(m_handTrackers[hand], &locateInfo, &locations);
+                if (result != XR_SUCCESS || !locations.isActive)
+                {
+                    SetHandUnavailable(hand);
+                    continue;
+                }
+
+                const XrHandJointLocationEXT &palm = joints[XR_HAND_JOINT_PALM_EXT];
+                const XrHandJointLocationEXT &wrist = joints[XR_HAND_JOINT_WRIST_EXT];
+                const XrHandJointLocationEXT &thumbTip = joints[XR_HAND_JOINT_THUMB_TIP_EXT];
+                const XrHandJointLocationEXT &indexTip = joints[XR_HAND_JOINT_INDEX_TIP_EXT];
+                const XrHandJointLocationEXT &middleTip = joints[XR_HAND_JOINT_MIDDLE_TIP_EXT];
+                const XrHandJointLocationEXT &ringTip = joints[XR_HAND_JOINT_RING_TIP_EXT];
+                const XrHandJointLocationEXT &littleTip = joints[XR_HAND_JOINT_LITTLE_TIP_EXT];
+                const XrSpaceLocationFlags poseFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+                if ((palm.locationFlags & poseFlags) != poseFlags ||
+                    (palm.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) == 0 ||
+                    (palm.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT) == 0)
+                {
+                    SetHandUnavailable(hand);
+                    continue;
+                }
+
+                m_HandTrackingActive[hand] = true;
+                XrPosef &outPose = hand == 0 ? m_Left : m_Right;
+                XrVector3f &outDegrees = hand == 0 ? m_LeftDegrees : m_RightDegrees;
+                RightToLeftCoordinateSystem(palm.pose.position.x, palm.pose.position.y, palm.pose.position.z,
+                    palm.pose.orientation.w, palm.pose.orientation.x, palm.pose.orientation.y, palm.pose.orientation.z,
+                    outPose.position.x, outPose.position.y, outPose.position.z,
+                    outPose.orientation.w, outPose.orientation.x, outPose.orientation.y, outPose.orientation.z);
+                QuaternionToEulerDegrees(outPose.orientation.w, outPose.orientation.x, outPose.orientation.y, outPose.orientation.z,
+                    outDegrees.x, outDegrees.y, outDegrees.z);
+
+                const bool tracked = (palm.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) != 0 &&
+                                     (palm.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT) != 0;
+                if (hand == 0)
+                {
+                    m_LeftHand = true;
+                    m_LeftResponding = tracked;
+                    m_Left_Last = outPose;
+                }
+                else
+                {
+                    m_RightHand = true;
+                    m_RightResponding = tracked;
+                    m_Right_Last = outPose;
+                }
+
+                // Convert fingertip gestures to the existing AGK controller inputs.
+                // Pinching thumb and index is the trigger/select gesture. Curling the
+                // four fingers toward the palm drives grip/squeeze.
+                auto distance = [](const XrVector3f &a, const XrVector3f &b) -> float
+                {
+                    const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+                    return std::sqrt(x*x + y*y + z*z);
+                };
+                auto pinch = [&](const XrHandJointLocationEXT &fingerTip) -> float
+                {
+                    if ((thumbTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0 ||
+                        (fingerTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0) return 0.0f;
+                    const float d = distance(thumbTip.pose.position, fingerTip.pose.position);
+                    return std::max(0.0f, std::min(1.0f, (0.075f - d) / 0.055f));
+                };
+                float indexPinch = pinch(indexTip);
+                float middlePinch = pinch(middleTip);
+                float grip = 0.0f;
+                if ((wrist.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
+                    (indexTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
+                    (middleTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
+                    (ringTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
+                    (littleTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0)
+                {
+                    const float curlDistance = (distance(wrist.pose.position, indexTip.pose.position) +
+                        distance(wrist.pose.position, middleTip.pose.position) +
+                        distance(wrist.pose.position, ringTip.pose.position) +
+                        distance(wrist.pose.position, littleTip.pose.position)) * 0.25f;
+                    grip = std::max(0.0f, std::min(1.0f, (0.19f - curlDistance) / 0.10f));
+                }
+                if (hand == 0)
+                {
+                    m_LeftHand_Trigger = indexPinch;
+                    m_LeftHand_Grip_Button = grip;
+                    m_LeftHand_X_Button = indexPinch > 0.8f;
+                    m_LeftHand_Y_Button = middlePinch > 0.8f;
+                    m_LeftHand_Thumbstick_X = m_LeftHand_Thumbstick_Y = 0.0f;
+                    m_LeftHand_Thumbstick_Click = m_LeftHand_Menu_Button = false;
+                }
+                else
+                {
+                    m_RightHand_Trigger = indexPinch;
+                    m_RightHand_Grip_Button = grip;
+                    m_RightHand_A_Button = indexPinch > 0.8f;
+                    m_RightHand_B_Button = middlePinch > 0.8f;
+                    m_RightHand_Thumbstick_X = m_RightHand_Thumbstick_Y = 0.0f;
+                    m_RightHand_Thumbstick_Click = m_RightHand_Home_Button = false;
+                }
+            }
+        }
+
+        #endif
+
+        void SetHandUnavailable(int hand)
+        {
+            if (hand == 0)
+            {
+                m_LeftHand = m_LeftResponding = false;
+                m_Left.position = {-1000.0f, -1000.0f, -1000.0f};
+                m_Left.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+                m_LeftDegrees = {0.0f, 0.0f, 0.0f};
+                m_LeftHand_X_Button = m_LeftHand_Y_Button = m_LeftHand_Thumbstick_Click = m_LeftHand_Menu_Button = false;
+                m_LeftHand_Trigger = m_LeftHand_Grip_Button = m_LeftHand_Thumbstick_X = m_LeftHand_Thumbstick_Y = 0.0f;
+            }
+            else
+            {
+                m_RightHand = m_RightResponding = false;
+                m_Right.position = {-1000.0f, -1000.0f, -1000.0f};
+                m_Right.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+                m_RightDegrees = {0.0f, 0.0f, 0.0f};
+                m_RightHand_A_Button = m_RightHand_B_Button = m_RightHand_Thumbstick_Click = m_RightHand_Home_Button = false;
+                m_RightHand_Trigger = m_RightHand_Grip_Button = m_RightHand_Thumbstick_X = m_RightHand_Thumbstick_Y = 0.0f;
+            }
         }
 
         void CreateActionPoses()
@@ -1541,13 +1858,22 @@ namespace agkopenxr
             // Create an xrSpace for a pose action.
             auto CreateActionPoseSpace = [this](XrSession session, XrAction xrAction, const char *subaction_path = nullptr) -> XrSpace
             {
-                XrSpace xrSpace;
+                XrSpace xrSpace = XR_NULL_HANDLE;
                 const XrPosef xrPoseIdentity = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
                 // Create frame of reference for a pose action
                 XrActionSpaceCreateInfo actionSpaceCI{XR_TYPE_ACTION_SPACE_CREATE_INFO};
                 actionSpaceCI.action = xrAction;
                 actionSpaceCI.poseInActionSpace = xrPoseIdentity;
-                if (subaction_path) actionSpaceCI.subactionPath = CreateXrPath(subaction_path);
+                if (subaction_path)
+                {
+                    actionSpaceCI.subactionPath = CreateXrPath(subaction_path);
+                    if (actionSpaceCI.subactionPath == XR_NULL_PATH)
+                    {
+                        XR_MESSAGE("Failed to create action-space subaction path " << subaction_path << ".");
+                        setopenxrstatus(Failed_Status);
+                        return XR_NULL_HANDLE;
+                    }
+                }
 
                 XrResult result = xrCreateActionSpace(session, &actionSpaceCI, &xrSpace);
 
@@ -1560,6 +1886,7 @@ namespace agkopenxr
                 return xrSpace;
             };
             m_handPoseSpace[0] = CreateActionPoseSpace(m_session, m_palmPoseAction, "/user/hand/left");
+            if (m_handPoseSpace[0] == XR_NULL_HANDLE) return;
             m_handPoseSpace[1] = CreateActionPoseSpace(m_session, m_palmPoseAction, "/user/hand/right");
 
             if (m_handPoseSpace[0] == XR_NULL_HANDLE ||
@@ -1754,6 +2081,11 @@ namespace agkopenxr
         {
             GLuint framebuffer = 0;
             glGenFramebuffers(1, &framebuffer);
+            if (framebuffer == 0)
+            {
+                XR_MESSAGE("glGenFramebuffers failed while creating a swapchain framebuffer.");
+                return nullptr;
+            }
 
             GLenum attachment = imageViewCI.aspect == ImageViewCreateInfo::Aspect::COLOR_BIT ? GL_COLOR_ATTACHMENT0 : GL_DEPTH_ATTACHMENT;
 
@@ -1775,6 +2107,9 @@ namespace agkopenxr
             if (result != GL_FRAMEBUFFER_COMPLETE)
             {
                 XR_MESSAGE("ERROR: OPENGL: Framebuffer is not complete");
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glDeleteFramebuffers(1, &framebuffer);
+                return nullptr;
             }
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
@@ -1830,6 +2165,7 @@ namespace agkopenxr
                 swapchainCI.createFlags = 0;
                 swapchainCI.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
                 swapchainCI.format = SelectColorSwapchainFormat(formats);                // Use GraphicsAPI to select the first compatible format.
+                if (swapchainCI.format == 0 || getopenxrstatus() == Failed_Status) return;
                 swapchainCI.sampleCount = m_viewConfigurationViews[i].recommendedSwapchainSampleCount;  // Use the recommended values from the XrViewConfigurationView.
                 swapchainCI.width = m_viewConfigurationViews[i].recommendedImageRectWidth;
                 swapchainCI.height = m_viewConfigurationViews[i].recommendedImageRectHeight;
@@ -1881,6 +2217,12 @@ namespace agkopenxr
                     return;
                 }
 
+                if (colorSwapchainImageCount == 0)
+                {
+                    setopenxrstatus(Failed_Status);
+                    XR_MESSAGE("Runtime returned no color swapchain images.");
+                    return;
+                }
                 XrSwapchainImageBaseHeader *colorSwapchainImages = AllocateSwapchainImageData(colorSwapchainInfo.swapchain, SwapchainType::COLOR, colorSwapchainImageCount);
                 result = xrEnumerateSwapchainImages(colorSwapchainInfo.swapchain, colorSwapchainImageCount, &colorSwapchainImageCount, colorSwapchainImages);
                 
@@ -1901,6 +2243,12 @@ namespace agkopenxr
                     return;
                 }
 
+                if (depthSwapchainImageCount == 0)
+                {
+                    setopenxrstatus(Failed_Status);
+                    XR_MESSAGE("Runtime returned no depth swapchain images.");
+                    return;
+                }
                 XrSwapchainImageBaseHeader *depthSwapchainImages = AllocateSwapchainImageData(depthSwapchainInfo.swapchain, SwapchainType::DEPTH, depthSwapchainImageCount);
                 result = xrEnumerateSwapchainImages(depthSwapchainInfo.swapchain, depthSwapchainImageCount, &depthSwapchainImageCount, depthSwapchainImages);
                 
@@ -1924,7 +2272,13 @@ namespace agkopenxr
                     imageViewCI.levelCount = 1;
                     imageViewCI.baseArrayLayer = 0;
                     imageViewCI.layerCount = 1;
-                    colorSwapchainInfo.imageViews.push_back(CreateImageView(imageViewCI));
+                    void *imageView = CreateImageView(imageViewCI);
+                    if (!imageView)
+                    {
+                        setopenxrstatus(Failed_Status);
+                        return;
+                    }
+                    colorSwapchainInfo.imageViews.push_back(imageView);
                 }
                 for (uint32_t j = 0; j < depthSwapchainImageCount; j++)
                 {
@@ -1938,7 +2292,13 @@ namespace agkopenxr
                     imageViewCI.levelCount = 1;
                     imageViewCI.baseArrayLayer = 0;
                     imageViewCI.layerCount = 1;
-                    depthSwapchainInfo.imageViews.push_back(CreateImageView(imageViewCI));
+                    void *imageView = CreateImageView(imageViewCI);
+                    if (!imageView)
+                    {
+                        setopenxrstatus(Failed_Status);
+                        return;
+                    }
+                    depthSwapchainInfo.imageViews.push_back(imageView);
                 }
 
                 // Display Swapchain Size
@@ -1967,7 +2327,7 @@ namespace agkopenxr
                 #endif
                 agk::SetScreenResolution(m_SwapChainWidth, m_SwapChainHeight);
                 agk::SetVirtualResolution(m_SwapChainWidth, m_SwapChainHeight);
-                agk::SetCameraAspect(1, float(m_SwapChainWidth/m_SwapChainHeight));                
+				agk::SetCameraAspect(1, float(m_SwapChainWidth) / float(m_SwapChainHeight));
                 agk::SetSyncRate(FrameRate, 0);
                 agk::SetCameraOffCenter(1, 1);
 
@@ -1977,6 +2337,7 @@ namespace agkopenxr
 
                 if (m_ScreenImage == -1) m_ScreenImage = 9999;
                 agk::CreateRenderImage(m_ScreenImage, int(ScreenImageWidth), int(ScreenImageHeight), 0, 0);
+                m_AGKEnvironmentCreated = true;
             }
 
             XR_MESSAGE("-- Create AGK Enviroment: End -----------------------------------------------------");
@@ -1984,6 +2345,7 @@ namespace agkopenxr
 
         void DestroyAGKEnviroment()
         {
+            if (!m_AGKEnvironmentCreated) return;
             XR_MESSAGE("-- Destroy Resources: Start -----------------------------------");
             agk::SetCameraOffCenter(1, 0);
             if (m_MathObject != -1)
@@ -1996,43 +2358,48 @@ namespace agkopenxr
                 agk::DeleteImage(m_ScreenImage);
                 m_ScreenImage = -1;
             }
+            m_AGKEnvironmentCreated = false;
             XR_MESSAGE("-- Destroy Resources: End -----------------------------------");
         }
 
         void DestroySwapchains()
         {
             XR_MESSAGE("-- Destroy Swapchains: Start --------------------------------------");
-            // Per view in the view configuration:
-            for (size_t i = 0; i < m_viewConfigurationViews.size(); i++)
+            auto destroySwapchainInfo = [this](SwapchainInfo &swapchainInfo)
             {
-                SwapchainInfo &colorSwapchainInfo = m_colorSwapchainInfos[i];
-                SwapchainInfo &depthSwapchainInfo = m_depthSwapchainInfos[i];
-
-                for (void *&imageView : colorSwapchainInfo.imageViews)
+                for (void *imageView : swapchainInfo.imageViews)
                 {
+                    const GLuint framebuffer = static_cast<GLuint>(reinterpret_cast<uintptr_t>(imageView));
+                    if (framebuffer != 0)
+                    {
+                        glDeleteFramebuffers(1, &framebuffer);
+                        imageViews.erase(framebuffer);
+                    }
                 }
-                for (void *&imageView : depthSwapchainInfo.imageViews)
-                {
-                }
+                swapchainInfo.imageViews.clear();
 
-                // Destroy the swapchains.
-                XrResult result = xrDestroySwapchain(colorSwapchainInfo.swapchain);
-                
-                if (result != XR_SUCCESS)
+                if (swapchainInfo.swapchain != XR_NULL_HANDLE)
                 {
-                    setopenxrstatus(Failed_Status);
-                    XR_MESSAGE("Failed to destroy Color Swapchain");
+                    const XrSwapchain swapchain = swapchainInfo.swapchain;
+                    const XrResult result = xrDestroySwapchain(swapchain);
+                    if (result != XR_SUCCESS)
+                        XR_MESSAGE("Failed to destroy swapchain (result " << result << ").");
+                    FreeSwapchainImageData(swapchain);
+                    swapchainInfo.swapchain = XR_NULL_HANDLE;
                 }
+                swapchainInfo.swapchainFormat = 0;
+            };
 
-                result = xrDestroySwapchain(depthSwapchainInfo.swapchain);
-                
-                if (result != XR_SUCCESS)
-                {
-                    setopenxrstatus(Failed_Status);
-                    XR_MESSAGE("Failed to destroy Depth Swapchain");
-                }
+            for (SwapchainInfo &swapchainInfo : m_colorSwapchainInfos)
+                destroySwapchainInfo(swapchainInfo);
+            for (SwapchainInfo &swapchainInfo : m_depthSwapchainInfos)
+                destroySwapchainInfo(swapchainInfo);
 
-            }
+            m_colorSwapchainInfos.clear();
+            m_depthSwapchainInfos.clear();
+            swapchainImagesMap.clear();
+            m_SwapChainWidth = 0;
+            m_SwapChainHeight = 0;
 
             XR_MESSAGE("-- Destroy Swapchains: End --------------------------------------");
         }
@@ -2040,23 +2407,36 @@ namespace agkopenxr
         void DestroyReferenceSpace()
         {
             XR_MESSAGE("-- Destroy Ref Space: Start -----------------------------------------");
-            XrResult result = xrDestroySpace(m_WorldSpace);
+            for (XrSpace &space : m_handPoseSpace)
+            {
+                if (space == XR_NULL_HANDLE) continue;
+                const XrResult result = xrDestroySpace(space);
+                if (result != XR_SUCCESS)
+                    XR_MESSAGE("Failed to destroy hand action space (result " << result << ").");
+                space = XR_NULL_HANDLE;
+            }
+
+            XrResult result = XR_SUCCESS;
+            if (m_WorldSpace != XR_NULL_HANDLE)
+                result = xrDestroySpace(m_WorldSpace);
             m_WorldUpToDate = false;
 
             if (result != XR_SUCCESS)
             {
-                setopenxrstatus(Failed_Status);
-                XR_MESSAGE("Failed to destroy world space.");
+                XR_MESSAGE("Failed to destroy world space (result " << result << ").");
             }
+            m_WorldSpace = XR_NULL_HANDLE;
 
-            result = xrDestroySpace(m_ViewSpace);
+            result = XR_SUCCESS;
+            if (m_ViewSpace != XR_NULL_HANDLE)
+                result = xrDestroySpace(m_ViewSpace);
             m_ViewUpToDate = false;
             
             if (result != XR_SUCCESS)
             {
-                setopenxrstatus(Failed_Status);
-                XR_MESSAGE("Failed to destroy view space.");
+                XR_MESSAGE("Failed to destroy view space (result " << result << ").");
             }
+            m_ViewSpace = XR_NULL_HANDLE;
 
             XR_MESSAGE("-- Destroy Ref Space: End -----------------------------------------");
         }
@@ -2064,31 +2444,70 @@ namespace agkopenxr
         void DestroySession()
         {
             XR_MESSAGE("-- Destroy Session: Start --------------------------------------------------");
+            #ifdef _ANDROID_
+            if (m_HandTrackingEnabled && m_SimultaneousSupported)
+            {
+                PFN_xrPauseSimultaneousHandsAndControllersTrackingMETA pause = nullptr;
+                if (XR_SUCCEEDED(xrGetInstanceProcAddr(m_instance, "xrPauseSimultaneousHandsAndControllersTrackingMETA", (PFN_xrVoidFunction *)&pause)) && pause)
+                {
+                    XrSimultaneousHandsAndControllersTrackingPauseInfoMETA info{XR_TYPE_SIMULTANEOUS_HANDS_AND_CONTROLLERS_TRACKING_PAUSE_INFO_META};
+                    if (XR_FAILED(pause(m_session, &info))) XR_MESSAGE("Could not pause simultaneous hands/controllers.");
+                }
+            }
+			m_HandTrackingEnabled = false;
+            m_HandTrackingActive[0] = m_HandTrackingActive[1] = false;
+            #endif
+			SetHandUnavailable(0);
+			SetHandUnavailable(1);
+
+            #ifdef _ANDROID_
+            if (g_xrDestroyHandTrackerEXT)
+            {
+                for (XrHandTrackerEXT &tracker : m_handTrackers)
+                {
+                    if (tracker != XR_NULL_HANDLE)
+                    {
+                        const XrResult result = g_xrDestroyHandTrackerEXT(tracker);
+                        if (result != XR_SUCCESS)
+                            XR_MESSAGE("Failed to destroy hand tracker (result " << result << ").");
+                        tracker = XR_NULL_HANDLE;
+                    }
+                }
+            }
+            #endif
             
             #ifdef _ANDROID_
 			#ifdef XR_FB_passthrough
 			if (g_passthroughLayer != XR_NULL_HANDLE && g_xrDestroyPassthroughLayerFB)
 			{
-				g_xrDestroyPassthroughLayerFB(g_passthroughLayer);
+				const XrResult result = g_xrDestroyPassthroughLayerFB(g_passthroughLayer);
+				if (result != XR_SUCCESS) XR_MESSAGE("Failed to destroy passthrough layer (result " << result << ").");
 				g_passthroughLayer = XR_NULL_HANDLE;
 				XR_MESSAGE("Destroyed passthrough layer.");
 			}
 			if (g_passthrough != XR_NULL_HANDLE && g_xrDestroyPassthroughFB)
 			{
-				g_xrDestroyPassthroughFB(g_passthrough);
+				const XrResult result = g_xrDestroyPassthroughFB(g_passthrough);
+				if (result != XR_SUCCESS) XR_MESSAGE("Failed to destroy passthrough object (result " << result << ").");
 				g_passthrough = XR_NULL_HANDLE;
 				XR_MESSAGE("Destroyed passthrough object.");
 			}
+			g_passthroughLayer = XR_NULL_HANDLE;
+			g_passthrough = XR_NULL_HANDLE;
 			#endif
             #endif
 			
-			XrResult result = xrDestroySession(m_session);
+			XrResult result = XR_SUCCESS;
+			if (m_session != XR_NULL_HANDLE)
+				result = xrDestroySession(m_session);
             
             if (result != XR_SUCCESS)
             {
-                setopenxrstatus(Failed_Status);
-                XR_MESSAGE("Failed to destroy Session.");
-            }
+				XR_MESSAGE("Failed to destroy session (result " << result << ").");
+			}
+			m_session = XR_NULL_HANDLE;
+			m_sessionState = XR_SESSION_STATE_UNKNOWN;
+			m_sessionRunning = false;
 
             XR_MESSAGE("-- Destroy Session: End --------------------------------------------------");
         }
@@ -2096,15 +2515,43 @@ namespace agkopenxr
         void DestroyInstance()
         {
             XR_MESSAGE("-- Destroy Instance: Start ------------------------------------------");
-            XrResult result = xrDestroyInstance(m_instance);
+            XrResult result = XR_SUCCESS;
+            if (m_instance != XR_NULL_HANDLE)
+                result = xrDestroyInstance(m_instance);
             
             if (result != XR_SUCCESS)
             {
-                setopenxrstatus(Failed_Status);
-                XR_MESSAGE( "Failed to destroy Instance.");
+                XR_MESSAGE("Failed to destroy instance (result " << result << ").");
             }
+			m_instance = XR_NULL_HANDLE;
+            #ifdef _ANDROID_
+			m_handTrackers[0] = m_handTrackers[1] = XR_NULL_HANDLE;
+			g_PassthroughSupported = false;
+			g_HandTrackingExtensionSupported = false;
+			g_xrCreateHandTrackerEXT = nullptr;
+			g_xrDestroyHandTrackerEXT = nullptr;
+			g_xrLocateHandJointsEXT = nullptr;
+			g_xrCreatePassthroughFB = nullptr;
+			g_xrDestroyPassthroughFB = nullptr;
+			g_xrPassthroughStartFB = nullptr;
+			g_xrCreatePassthroughLayerFB = nullptr;
+			g_xrDestroyPassthroughLayerFB = nullptr;
+            #endif
+			m_activeAPILayers.clear();
+			m_activeInstanceExtensions.clear();
+			m_apiLayers.clear();
+			m_instanceExtensions.clear();
 
             XR_MESSAGE("-- Destroy Instance: End ------------------------------------------");
+        }
+
+        void DestroyActionSet()
+        {
+            if (m_actionSet == XR_NULL_HANDLE || m_instance == XR_NULL_HANDLE) return;
+            const XrResult result = xrDestroyActionSet(m_actionSet);
+            if (result != XR_SUCCESS)
+                XR_MESSAGE("Failed to destroy action set (result " << result << ").");
+            m_actionSet = XR_NULL_HANDLE;
         }
             
         void PreRenderFrame()
@@ -2117,9 +2564,11 @@ namespace agkopenxr
             XrFrameWaitInfo frameWaitInfo{XR_TYPE_FRAME_WAIT_INFO};
             XrResult result = xrWaitFrame(m_session, &frameWaitInfo, &m_frameState);
             
-            if (result != XR_SUCCESS)
+            if (XR_FAILED(result))
             {
-                XR_MESSAGE("Failed to wait for XR Frame.");
+                HandleRuntimeFailure("xrWaitFrame", result);
+                m_Updated = false;
+                return;
             }
 
             PollActions(m_frameState.predictedDisplayTime);
@@ -2180,9 +2629,11 @@ namespace agkopenxr
                 XrFrameWaitInfo frameWaitInfo{XR_TYPE_FRAME_WAIT_INFO};
                result = xrWaitFrame(m_session, &frameWaitInfo, &m_frameState);
                 
-                if (result != XR_SUCCESS)
+                if (XR_FAILED(result))
                 {
-                    XR_MESSAGE("Failed to wait for XR Frame.");
+                    HandleRuntimeFailure("xrWaitFrame", result);
+                    m_Updated = false;
+                    return;
                 }
             }
 
@@ -2190,9 +2641,11 @@ namespace agkopenxr
             XrFrameBeginInfo frameBeginInfo{XR_TYPE_FRAME_BEGIN_INFO};
             result = xrBeginFrame(m_session, &frameBeginInfo);
             
-            if (result != XR_SUCCESS)
+            if (XR_FAILED(result))
             {
-                XR_MESSAGE("Failed to begin the XR Frame.");
+                HandleRuntimeFailure("xrBeginFrame", result);
+                m_Updated = false;
+                return;
             }
 
             // Variables for rendering and layer composition.
@@ -2215,6 +2668,20 @@ namespace agkopenxr
                 }
             }
 
+#ifdef _ANDROID_
+			// Passthrough is a composition layer and must be submitted every frame
+			// while active. Put it behind the projection layer so the virtual scene
+			// is composited over the camera image.
+			if (g_passthroughLayer != XR_NULL_HANDLE && rendered)
+			{
+				renderLayerInfo.layerPassthrough = {XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
+				renderLayerInfo.layerPassthrough.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+				renderLayerInfo.layerPassthrough.space = XR_NULL_HANDLE;
+				renderLayerInfo.layerPassthrough.layerHandle = g_passthroughLayer;
+				renderLayerInfo.layers.insert(renderLayerInfo.layers.begin(), reinterpret_cast<XrCompositionLayerBaseHeader *>(&renderLayerInfo.layerPassthrough));
+			}
+#endif
+
             // Tell OpenXR that we are finished with this frame; specifying its display time, environment blending and layers.
             XrFrameEndInfo frameEndInfo{XR_TYPE_FRAME_END_INFO};
             frameEndInfo.displayTime = m_frameState.predictedDisplayTime;
@@ -2225,9 +2692,9 @@ namespace agkopenxr
             
              m_Updated = false;
 
-            if (result != XR_SUCCESS)
+            if (XR_FAILED(result))
             {
-                XR_MESSAGE("Failed to end the XR Frame.");
+                HandleRuntimeFailure("xrEndFrame", result);
             }
             
             #ifdef _XR_DEBUGGING_
@@ -2263,13 +2730,18 @@ namespace agkopenxr
             Extent2D extent;
         };
 
-        void SetRenderAttachments(void **colorViews, size_t colorViewCount, void *depthStencilView, uint32_t width, uint32_t height)
+        bool SetRenderAttachments(void **colorViews, size_t colorViewCount, void *depthStencilView, uint32_t width, uint32_t height)
         {
             // Reset Framebuffer
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(1, &m_setFramebuffer);
             m_setFramebuffer = 0;
             glGenFramebuffers(1, &m_setFramebuffer);
+            if (m_setFramebuffer == 0)
+            {
+                XR_MESSAGE("glGenFramebuffers failed while attaching swapchain images.");
+                return false;
+            }
             glBindFramebuffer(GL_FRAMEBUFFER, m_setFramebuffer);
 
             // Color
@@ -2278,7 +2750,9 @@ namespace agkopenxr
                 GLenum attachment = GL_COLOR_ATTACHMENT0;
 
                 GLuint glColorView = (GLuint)(uint64_t)colorViews[i];
-                const ImageViewCreateInfo &imageViewCI = imageViews[glColorView];
+                auto imageViewIt = imageViews.find(glColorView);
+                if (imageViewIt == imageViews.end()) return false;
+                const ImageViewCreateInfo &imageViewCI = imageViewIt->second;
 
                 if (imageViewCI.view == ImageViewCreateInfo::View::TYPE_2D_ARRAY)
                 {
@@ -2298,7 +2772,9 @@ namespace agkopenxr
             if (depthStencilView)
             {
                 GLuint glDepthView = (GLuint)(uint64_t)depthStencilView;
-                const ImageViewCreateInfo &imageViewCI = imageViews[glDepthView];
+                auto imageViewIt = imageViews.find(glDepthView);
+                if (imageViewIt == imageViews.end()) return false;
+                const ImageViewCreateInfo &imageViewCI = imageViewIt->second;
 
                 if (imageViewCI.view == ImageViewCreateInfo::View::TYPE_2D_ARRAY)
                 {
@@ -2318,7 +2794,9 @@ namespace agkopenxr
             if (result != GL_FRAMEBUFFER_COMPLETE)
             {
                 XR_MESSAGE( "ERROR: OPENGL: Framebuffer is not complete.");
+                return false;
             }
+            return true;
         }
         bool RenderLayer(RenderLayerInfo &renderLayerInfo)
         {
@@ -2334,9 +2812,11 @@ namespace agkopenxr
             viewLocateInfo.space = m_WorldSpace;
             uint32_t viewCount = 0;
             XrResult result = xrLocateViews(m_session, &viewLocateInfo, &viewState, static_cast<uint32_t>(views.size()), &viewCount, views.data());
-            if (result != XR_SUCCESS)
+            if (XR_FAILED(result) || viewCount == 0 || viewCount > m_colorSwapchainInfos.size() ||
+                viewCount > m_depthSwapchainInfos.size() || viewCount > m_viewConfigurationViews.size())
             {
-                XR_MESSAGE("Failed to locate Views.");
+                if (XR_FAILED(result)) HandleRuntimeFailure("xrLocateViews", result);
+                else XR_MESSAGE("xrLocateViews returned an invalid view count " << viewCount << ".");
                 return false;
             }
 
@@ -2350,35 +2830,77 @@ namespace agkopenxr
                 SwapchainInfo &depthSwapchainInfo = m_depthSwapchainInfos[i];
                 uint32_t colorImageIndex = 0;
                 uint32_t depthImageIndex = 0;
+                bool colorAcquired = false;
+                bool depthAcquired = false;
+                auto releaseAcquiredImages = [&]() -> bool
+                {
+                    bool releasesSucceeded = true;
+                    XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    if (depthAcquired)
+                    {
+                        const XrResult releaseResult = xrReleaseSwapchainImage(depthSwapchainInfo.swapchain, &releaseInfo);
+                        if (XR_FAILED(releaseResult))
+                        {
+                            XR_MESSAGE("xrReleaseSwapchainImage(depth) failed (result " << releaseResult << ").");
+                            releasesSucceeded = false;
+                        }
+                        depthAcquired = false;
+                    }
+                    if (colorAcquired)
+                    {
+                        const XrResult releaseResult = xrReleaseSwapchainImage(colorSwapchainInfo.swapchain, &releaseInfo);
+                        if (XR_FAILED(releaseResult))
+                        {
+                            XR_MESSAGE("xrReleaseSwapchainImage(color) failed (result " << releaseResult << ").");
+                            releasesSucceeded = false;
+                        }
+                        colorAcquired = false;
+                    }
+                    return releasesSucceeded;
+                };
+
                 XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
                 result = xrAcquireSwapchainImage(colorSwapchainInfo.swapchain, &acquireInfo, &colorImageIndex);
-                
-                if (result != XR_SUCCESS)
+                if (XR_FAILED(result))
                 {
-                    XR_MESSAGE("Failed to acquire Image from the Color Swapchain");
+                    XR_MESSAGE("xrAcquireSwapchainImage(color) failed (result " << result << ").");
+                    return false;
                 }
+                colorAcquired = true;
 
                 result = xrAcquireSwapchainImage(depthSwapchainInfo.swapchain, &acquireInfo, &depthImageIndex);
-                
-                if (result != XR_SUCCESS)
+                if (XR_FAILED(result))
                 {
-                    XR_MESSAGE("Failed to acquire Image from the Depth Swapchain");
+                    XR_MESSAGE("xrAcquireSwapchainImage(depth) failed (result " << result << ").");
+                    releaseAcquiredImages();
+                    return false;
+                }
+                depthAcquired = true;
+
+                if (colorImageIndex >= colorSwapchainInfo.imageViews.size() ||
+                    depthImageIndex >= depthSwapchainInfo.imageViews.size())
+                {
+                    XR_MESSAGE("Acquired swapchain image index is outside the allocated image-view array.");
+                    releaseAcquiredImages();
+                    return false;
                 }
 
                 XrSwapchainImageWaitInfo waitInfo = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                 waitInfo.timeout = XR_INFINITE_DURATION;
                 result = xrWaitSwapchainImage(colorSwapchainInfo.swapchain, &waitInfo);
-                
-                if (result != XR_SUCCESS)
+                if (XR_FAILED(result))
                 {
-                    XR_MESSAGE("Failed to wait for Image from the Color Swapchain");
+                    XR_MESSAGE("xrWaitSwapchainImage(color) failed (result " << result << ").");
+                    releaseAcquiredImages();
+                    return false;
                 }
 
                 result = xrWaitSwapchainImage(depthSwapchainInfo.swapchain, &waitInfo);
-                
-                if (result != XR_SUCCESS)
+                if (XR_FAILED(result))
                 {
-                    XR_MESSAGE("Failed to wait for Image from the Depth Swapchain");
+                    XR_MESSAGE("xrWaitSwapchainImage(depth) failed (result " << result << ").");
+                    releaseAcquiredImages();
+                    return false;
                 }
 
                 const uint32_t &width = m_viewConfigurationViews[i].recommendedImageRectWidth;
@@ -2402,13 +2924,28 @@ namespace agkopenxr
                 // Begin Rendering
                 {
                     glGenVertexArrays(1, &m_vertexArray);
+                    if (m_vertexArray == 0)
+                    {
+                        XR_MESSAGE("glGenVertexArrays failed while preparing a view.");
+                        releaseAcquiredImages();
+                        return false;
+                    }
                     glBindVertexArray(m_vertexArray);
-
-                    glGenFramebuffers(1, &m_setFramebuffer);
-                    glBindFramebuffer(GL_FRAMEBUFFER, m_setFramebuffer);
                 }
 
-                SetRenderAttachments(&colorSwapchainInfo.imageViews[colorImageIndex], 1, depthSwapchainInfo.imageViews[depthImageIndex], width, height);
+                if (!SetRenderAttachments(&colorSwapchainInfo.imageViews[colorImageIndex], 1,
+                    depthSwapchainInfo.imageViews[depthImageIndex], width, height))
+                {
+                    XR_MESSAGE("Could not attach acquired swapchain images to a complete framebuffer.");
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                    if (m_setFramebuffer != 0) glDeleteFramebuffers(1, &m_setFramebuffer);
+                    m_setFramebuffer = 0;
+                    glBindVertexArray(0);
+                    if (m_vertexArray != 0) glDeleteVertexArrays(1, &m_vertexArray);
+                    m_vertexArray = 0;
+                    releaseAcquiredImages();
+                    return false;
+                }
 
                 glViewportIndexedf((GLuint)i, viewport.x, viewport.y, viewport.width, viewport.height);
                 #ifdef _WINDOWS_
@@ -2509,21 +3046,7 @@ namespace agkopenxr
                     m_vertexArray = 0;
                 }
 
-                // Give the swapchain image back to OpenXR, allowing the compositor to use the image.
-                XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                result = xrReleaseSwapchainImage(colorSwapchainInfo.swapchain, &releaseInfo);
-                
-                if (result != XR_SUCCESS)
-                {
-                    XR_MESSAGE("Failed to release Image back to the Color Swapchain");
-                }
-
-                result = xrReleaseSwapchainImage(depthSwapchainInfo.swapchain, &releaseInfo);
-                
-                if (result != XR_SUCCESS)
-                {
-                    XR_MESSAGE("Failed to release Image back to the Depth Swapchain");  
-                }
+                if (!releaseAcquiredImages()) return false;
 
             }
 
@@ -2703,6 +3226,8 @@ namespace agkopenxr
                     #endif
 
                     appState->nativeWindow = nullptr;
+                    appState->resumed = false;
+                    setopenxrstatus(Shutdown_Status);
                     break;
                 }
                 case APP_CMD_INIT_WINDOW:
@@ -2890,6 +3415,17 @@ namespace agkopenxr
         #endif
 
     private:
+        void HandleRuntimeFailure(const char *operation, XrResult result)
+        {
+            XR_MESSAGE(operation << " failed (result " << result << ").");
+            // A frame wait/begin/end error leaves frame progression uncertain.
+            // Stop driving this session and let the normal teardown path run.
+            m_sessionRunning = false;
+            m_applicationRunning = false;
+            m_Updated = false;
+            setopenxrstatus(Shutdown_Status);
+        }
+
         void PollEvents()
         {
             #ifdef _XR_DEBUGGING_
@@ -2897,10 +3433,12 @@ namespace agkopenxr
             #endif
             // Poll OpenXR for a new event.
             XrEventDataBuffer eventData{XR_TYPE_EVENT_DATA_BUFFER};
+            XrResult pollResult = XR_SUCCESS;
             auto XrPollEvents = [&]() -> bool
             {
                 eventData = {XR_TYPE_EVENT_DATA_BUFFER};
-                return xrPollEvent(m_instance, &eventData) == XR_SUCCESS;
+                pollResult = xrPollEvent(m_instance, &eventData);
+                return pollResult == XR_SUCCESS;
             };
 
             while (XrPollEvents())
@@ -2931,6 +3469,7 @@ namespace agkopenxr
                         
                         m_sessionRunning = false;
                         m_applicationRunning = false;
+                        setopenxrstatus(Shutdown_Status);
                         break;
                     }
                     // Log that the interaction profile has changed.
@@ -2961,13 +3500,12 @@ namespace agkopenxr
                         std::string sString = sStr.str();
                         XR_MESSAGE(sString);
 
-                        m_ReferenceSpaceChanged = true;
-
-                        if (referenceSpaceChangePending->session != m_session)
+						if (referenceSpaceChangePending->session != m_session)
                         {
                             XR_MESSAGE("XrEventDataReferenceSpaceChangePending for unknown Session");
                             break;
                         }
+                        m_ReferenceSpaceChanged = true;
                         break;
                     }
                     // Session State changes:
@@ -2982,21 +3520,35 @@ namespace agkopenxr
                             break;
                         }
 
-                        if (sessionStateChanged->state == XR_SESSION_STATE_READY)
+                        if (sessionStateChanged->state == XR_SESSION_STATE_READY && !m_sessionRunning)
                         {
                             // SessionState is ready. Begin the XrSession using the XrViewConfigurationType.
                             XrSessionBeginInfo sessionBeginInfo{XR_TYPE_SESSION_BEGIN_INFO};
                             sessionBeginInfo.primaryViewConfigurationType = m_viewConfiguration;
                             XrResult result = xrBeginSession(m_session, &sessionBeginInfo);
-                            if (result != XR_SUCCESS) XR_MESSAGE("Failed to begin Session.");
-
-                            m_sessionRunning = true;
+                            if (result == XR_SUCCESS)
+                                m_sessionRunning = true;
+                            else
+                            {
+                                m_sessionRunning = false;
+                                XR_MESSAGE("xrBeginSession failed (result " << result << ").");
+                                m_applicationRunning = false;
+                                setopenxrstatus(Shutdown_Status);
+                            }
                         }
                         if (sessionStateChanged->state == XR_SESSION_STATE_STOPPING)
                         {
                             // SessionState is stopping. End the XrSession.
-                            XrResult result = xrEndSession(m_session);
-                            if (result != XR_SUCCESS) XR_MESSAGE("Failed to end Session.");
+                            if (m_sessionRunning)
+                            {
+                                XrResult result = xrEndSession(m_session);
+                                if (XR_FAILED(result))
+                                {
+                                    XR_MESSAGE("xrEndSession failed (result " << result << ").");
+                                    m_applicationRunning = false;
+                                    setopenxrstatus(Shutdown_Status);
+                                }
+                            }
 
                             m_sessionRunning = false;
                         }
@@ -3005,6 +3557,7 @@ namespace agkopenxr
                             // SessionState is exiting. Exit the application.
                             m_sessionRunning = false;
                             m_applicationRunning = false;
+                            setopenxrstatus(Shutdown_Status);
                         }
                         if (sessionStateChanged->state == XR_SESSION_STATE_LOSS_PENDING)
                         {
@@ -3012,6 +3565,7 @@ namespace agkopenxr
                             // It's possible to try a reestablish an XrInstance and XrSession, but we will simply exit here.
                             m_sessionRunning = false;
                             m_applicationRunning = false;
+                            setopenxrstatus(Shutdown_Status);
                         }
                         // Store state for reference across the application.
                         m_sessionState = sessionStateChanged->state;
@@ -3023,15 +3577,37 @@ namespace agkopenxr
                     }
                 }
             }
+            if (XR_FAILED(pollResult))
+            {
+                XR_MESSAGE("xrPollEvent failed (result " << pollResult << ").");
+                m_sessionRunning = false;
+                m_applicationRunning = false;
+                setopenxrstatus(Shutdown_Status);
+            }
             #ifdef _XR_DEBUGGING_
             XR_MESSAGE("-- Poll Events: End ----------------------------------------");
             #endif
         }
         void PollActions(XrTime predictedTime)
         {
+#ifdef _ANDROID_
+            m_HandTrackingActive[0] = m_HandTrackingActive[1] = false;
+            SetHandUnavailable(0);
+            SetHandUnavailable(1);
+#endif
             #ifdef _XR_DEBUGGING_
             XR_MESSAGE("-- Poll Actions: Start --------------------------------------");
             #endif 
+
+            #ifdef _ANDROID_
+            if (m_sessionState != XR_SESSION_STATE_FOCUSED)
+            {
+                SetHandUnavailable(0);
+                SetHandUnavailable(1);
+                m_Haptic[0] = m_Haptic[1] = 0.0f;
+                return;
+            }
+            #endif
 
             // Update our action set with up-to-date input data.
             // First, we specify the actionSet we are polling.
@@ -3044,7 +3620,17 @@ namespace agkopenxr
             actionsSyncInfo.countActiveActionSets = 1;
             actionsSyncInfo.activeActionSets = &activeActionSet;
             XrResult result = xrSyncActions(m_session, &actionsSyncInfo);
-            if (result != XR_SUCCESS) XR_MESSAGE("Failed to sync Actions.");
+            if (XR_FAILED(result))
+            {
+                XR_MESSAGE("xrSyncActions failed (result " << result << ").");
+                #ifdef _ANDROID_
+                SetHandUnavailable(0);
+                SetHandUnavailable(1);
+                m_Haptic[0] = m_Haptic[1] = 0.0f;
+                if (m_HandTrackingEnabled) PollHandTracking(predictedTime);
+                #endif
+                return;
+            }
             XrActionStateGetInfo actionStateGetInfo{XR_TYPE_ACTION_STATE_GET_INFO};
             actionStateGetInfo.action = m_palmPoseAction;
 
@@ -3053,9 +3639,6 @@ namespace agkopenxr
             while (count > 0)
             {
                 bool  rotated = false;
-                float currentWorldX = m_World.position.x + m_Offset.x;
-                float currentWorldY = m_World.position.y + m_Offset.y;
-                float currentWorldZ = m_World.position.z + m_Offset.z;
 
                 count = 0;
                 
@@ -3095,6 +3678,28 @@ namespace agkopenxr
                         m_WorldDegrees.x,
                         m_WorldDegrees.y,
                         m_WorldDegrees.z);
+                }
+
+                else
+                {
+                    // Leave pending movement intact until the headset pose is tracked.
+                    return;
+                }
+
+                // Preserve this frame's tracked position, rather than the previous
+                // frame's pose (which is zero before tracking first becomes active).
+                // A startup turn must not subtract the stage-space eye height.
+                float currentWorldX = m_World.position.x + m_Offset.x;
+                float currentWorldY = m_World.position.y + m_Offset.y;
+                float currentWorldZ = m_World.position.z + m_Offset.z;
+
+                static bool loggedFirstTrackedPose = false;
+                if (!loggedFirstTrackedPose)
+                {
+                    XR_MESSAGE("First tracked head height: " << currentWorldY
+                        << ", stage pose Y: " << spaceLocation.pose.position.y
+                        << ", offset Y: " << m_Offset.y);
+                    loggedFirstTrackedPose = true;
                 }
 
                 // Move
@@ -3177,7 +3782,11 @@ namespace agkopenxr
                 // Specify the subAction Path.
                 actionStateGetInfo.subactionPath = m_handPaths[i];
                 XrResult result = xrGetActionStatePose(m_session, &actionStateGetInfo, &m_handPoseState[i]);
-                if (result != XR_SUCCESS) XR_MESSAGE("Failed to get Pose State.");
+                if (result != XR_SUCCESS)
+                {
+                    XR_MESSAGE("xrGetActionStatePose failed for hand " << i << " (result " << result << ").");
+                    m_handPoseState[i].isActive = XR_FALSE;
+                }
 
                 if (m_handPoseState[i].isActive)
                 {
@@ -3651,6 +4260,7 @@ namespace agkopenxr
                         if (i == 0)
                         {   
                             m_LeftHand = false;
+                            m_LeftResponding = false;
                             m_Left.position.x  = -1000;
                             m_Left.position.y  = -1000;
                             m_Left.position.z  = -1000;
@@ -3672,6 +4282,8 @@ namespace agkopenxr
                         } // Left hand
                         else
                         { 
+                            m_RightHand = false;
+                            m_RightResponding = false;
                             m_Right.position.x  = -1000;
                             m_Right.position.y  = -1000;
                             m_Right.position.z  = -1000;
@@ -3693,13 +4305,26 @@ namespace agkopenxr
                         } // Right hand
                     }
                 }
+                else
+                {
+                    SetHandUnavailable(i);
+                }
             }
+
+            #ifdef _ANDROID_
+            if (m_HandTrackingEnabled)
+                PollHandTracking(predictedTime);
+            #endif
 
             // Haptic Feedback
             for (int i = 0; i < 2; i++)
             {
+                #ifdef _ANDROID_
+                if (m_HandTrackingActive[i]) { m_Haptic[i] = 0.0f; continue; }
+                #endif
                 m_Haptic[i] *= 0.5f;
                 if (m_Haptic[i] < 0.01f) m_Haptic[i] = 0.0f;
+                if (m_Haptic[i] <= 0.0f) continue;
 
                 XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
                 vibration.amplitude = m_Haptic[i];
@@ -4181,7 +4806,7 @@ namespace agkopenxr
         XrSystemId         m_systemID         = {};
         XrSystemProperties m_systemProperties = {XR_TYPE_SYSTEM_PROPERTIES};
     
-        XrSession      m_session            = {};
+        XrSession      m_session            = XR_NULL_HANDLE;
         XrSessionState m_sessionState       = XR_SESSION_STATE_UNKNOWN;
         bool           m_applicationRunning = true;
         bool           m_sessionRunning     = false;
@@ -4200,7 +4825,7 @@ namespace agkopenxr
         std::vector<SwapchainInfo> m_colorSwapchainInfos = {};
         std::vector<SwapchainInfo> m_depthSwapchainInfos = {};
 
-        std::vector<XrEnvironmentBlendMode> m_applicationEnvironmentBlendModes = {XR_ENVIRONMENT_BLEND_MODE_OPAQUE, XR_ENVIRONMENT_BLEND_MODE_ADDITIVE};
+        std::vector<XrEnvironmentBlendMode> m_applicationEnvironmentBlendModes = {XR_ENVIRONMENT_BLEND_MODE_OPAQUE, XR_ENVIRONMENT_BLEND_MODE_ADDITIVE, XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND};
         std::vector<XrEnvironmentBlendMode> m_environmentBlendModes = {};
         XrEnvironmentBlendMode              m_environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_MAX_ENUM;
 
@@ -4211,10 +4836,19 @@ namespace agkopenxr
             XrTime predictedDisplayTime = 0;
             std::vector<XrCompositionLayerBaseHeader *> layers;
             XrCompositionLayerProjection layerProjection = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+#ifdef _ANDROID_
+			XrCompositionLayerPassthroughFB layerPassthrough = {XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
+#endif
             std::vector<XrCompositionLayerProjectionView> layerProjectionViews;
         };
 
-        XrActionSet m_actionSet;
+        XrActionSet m_actionSet = XR_NULL_HANDLE;
+
+#ifdef _ANDROID_
+		bool m_HandTrackingEnabled = false;
+        bool m_HandTrackingActive[2] = {false, false};
+        bool m_SimultaneousSupported = false;
+#endif
 
         XrAction    m_LeftHand_X_Button_Action;
         XrAction    m_LeftHand_Y_Button_Action;
@@ -4237,7 +4871,7 @@ namespace agkopenxr
         float             m_viewHeightM = 0; // In STAGE space, viewHeightM should be 0. In LOCAL space, it should be offset downwards, below the viewer's initial position.
         XrAction          m_palmPoseAction;
         XrPath            m_handPaths[2] = {0, 0};
-        XrSpace           m_handPoseSpace[2];
+        XrSpace           m_handPoseSpace[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
         XrActionStatePose m_handPoseState[2] = {{XR_TYPE_ACTION_STATE_POSE}, {XR_TYPE_ACTION_STATE_POSE}};
         XrPosef           m_handPose[2] =
         {
@@ -4248,6 +4882,7 @@ namespace agkopenxr
         XrPosef           m_Right_Last = m_IdentityPose; 
 
         bool  m_Updated = false; // Update The Hand Position Early If Needed
+        bool  m_AGKEnvironmentCreated = false;
         int   m_MathObject  = -1;
         int   m_ScreenImage = -1;
 
@@ -4602,6 +5237,14 @@ namespace agkopenxr
 	{
 		return openxrapp.IsPassthroughSupported();
 	}
+	bool IsHandTrackingSupported()
+	{
+		return openxrapp.IsHandTrackingSupported();
+	}
+	bool GetPassthroughActive()
+	{
+		return openxrapp.GetPassthroughActive();
+	}
 	int  EnablePassthrough()
 	{
 		return openxrapp.EnablePassthrough();
@@ -4610,6 +5253,31 @@ namespace agkopenxr
 	{
 		openxrapp.DisablePassthrough();
 	}
+	int EnableHandTracking()
+	{
+		return openxrapp.EnableHandTracking();
+	}
+	void DisableHandTracking()
+	{
+		openxrapp.DisableHandTracking();
+	}
+	bool GetLeftHandTrackingActive() { return openxrapp.GetLeftHandTrackingActive(); }
+	bool GetRightHandTrackingActive() { return openxrapp.GetRightHandTrackingActive(); }
+	bool GetHandTrackingActive()
+	{
+		return openxrapp.GetHandTrackingActive();
+	}
+    #else
+    int IsPassthroughSupported() { return 0; }
+    bool IsHandTrackingSupported() { return false; }
+    bool GetPassthroughActive() { return false; }
+    int EnablePassthrough() { return 0; }
+    void DisablePassthrough() {}
+    int EnableHandTracking() { return 0; }
+    void DisableHandTracking() {}
+    bool GetLeftHandTrackingActive() { return false; }
+    bool GetRightHandTrackingActive() { return false; }
+    bool GetHandTrackingActive() { return false; }
     #endif
 }
 

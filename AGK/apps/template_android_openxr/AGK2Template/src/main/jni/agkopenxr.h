@@ -1,4 +1,4 @@
-//#define _WINDOWS_
+// Select the platform for this template. Keep the implementation below synchronized.
 #define _ANDROID_
 
 #ifdef _ANDROID_
@@ -101,17 +101,23 @@ void engine_draw_frame(struct engine* engine);
 #ifdef __cplusplus
 }
 
+
+#endif
+#endif
+
+#ifdef __cplusplus
 namespace agkopenxr
 {
     // True when the runtime supports hand tracking and at least one hand tracker was created.
     bool IsHandTrackingSupported();
+    int EnableHandTracking();
+    void DisableHandTracking();
     // True when direct hand tracking is enabled and at least one hand is tracked.
     bool GetHandTrackingActive();
+    // True only when this side is using tracked hand joints, not a controller.
+    bool GetLeftHandTrackingActive();
+    bool GetRightHandTrackingActive();
     // True when passthrough objects have been created and started.
     bool GetPassthroughActive();
 }
 #endif
-#endif
-
-
-
