@@ -117,6 +117,40 @@ namespace agkopenxr
     // True only when this side is using tracked hand joints, not a controller.
     bool GetLeftHandTrackingActive();
     bool GetRightHandTrackingActive();
+#define AGK_OPENXR_BODY_POSE_COMMANDS 1
+    bool IsBodyTrackingSupported();
+    bool GetLeftUpperArmPosition(float *x, float *y, float *z);
+    bool GetLeftLowerArmPosition(float *x, float *y, float *z);
+    bool GetRightUpperArmPosition(float *x, float *y, float *z);
+    bool GetRightLowerArmPosition(float *x, float *y, float *z);
+    // AGK world-space joint angles in degrees (X, Y, Z). Torso uses the chest joint.
+    // Supply three outputs. An unavailable pose returns false and zeros all three.
+    bool GetLeftUpperArmAngles(float *x, float *y, float *z);
+    bool GetLeftLowerArmAngles(float *x, float *y, float *z);
+    bool GetRightUpperArmAngles(float *x, float *y, float *z);
+    bool GetRightLowerArmAngles(float *x, float *y, float *z);
+    bool GetTorsoAngles(float *x, float *y, float *z);
+    bool GetTorsoPosition(float *x, float *y, float *z);
+    bool GetHipsPosition(float *x, float *y, float *z);
+    bool GetHipsAngles(float *x, float *y, float *z);
+    bool GetLeftShoulderPosition(float *x, float *y, float *z);
+    bool GetLeftShoulderAngles(float *x, float *y, float *z);
+    bool GetRightShoulderPosition(float *x, float *y, float *z);
+    bool GetRightShoulderAngles(float *x, float *y, float *z);
+    bool GetHeadPosition(float *x, float *y, float *z);
+    bool GetHeadAngles(float *x, float *y, float *z);
+    bool GetLeftUpperLegPosition(float *x, float *y, float *z);
+    bool GetLeftUpperLegAngles(float *x, float *y, float *z);
+    bool GetLeftLowerLegPosition(float *x, float *y, float *z);
+    bool GetLeftLowerLegAngles(float *x, float *y, float *z);
+    bool GetLeftFootPosition(float *x, float *y, float *z);
+    bool GetLeftFootAngles(float *x, float *y, float *z);
+    bool GetRightUpperLegPosition(float *x, float *y, float *z);
+    bool GetRightUpperLegAngles(float *x, float *y, float *z);
+    bool GetRightLowerLegPosition(float *x, float *y, float *z);
+    bool GetRightLowerLegAngles(float *x, float *y, float *z);
+    bool GetRightFootPosition(float *x, float *y, float *z);
+    bool GetRightFootAngles(float *x, float *y, float *z);
     // True when passthrough objects have been created and started.
     bool GetPassthroughActive();
 }

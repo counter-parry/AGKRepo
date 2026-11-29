@@ -54,7 +54,7 @@ void keydown( int key );
 void keyup( int key );
 void cleanup();
 void pauseapp();
-void resumeapp(); 
+void resumeapp();
 void resumeapp2();
 void onstart(void* ptr);
 void exit(int);
@@ -115,8 +115,8 @@ static int rotationID = 0;
 /**
  * Initialize an EGL context for the current display.
  */
-static int engine_init_display(struct engine* engine) 
-{        
+static int engine_init_display(struct engine* engine)
+{
     struct initdata data;
     data.activity = engine->app->activity;
     data.window = engine->app->window;
@@ -153,7 +153,7 @@ static int engine_init_display(struct engine* engine)
 /**
  * Just the current frame in the display.
  */
-static void engine_draw_frame(struct engine* engine) 
+static void engine_draw_frame(struct engine* engine)
 {
     if (engine->app->window == NULL) return;
 
@@ -185,7 +185,7 @@ static void engine_draw_frame(struct engine* engine)
 	if ( getinternaldata(5) == 1 && engine->gyroSensor == 0 )
 	{
 		engine->gyroSensor = ASensorManager_getDefaultSensor(engine->sensorManager, ASENSOR_TYPE_GYROSCOPE);
-		if (engine->gyroSensor != NULL) 
+		if (engine->gyroSensor != NULL)
 		{
 			ASensorEventQueue_enableSensor(engine->sensorEventQueue, engine->gyroSensor);
 			int minRate = ASensor_getMinDelay(engine->gyroSensor);
@@ -198,7 +198,7 @@ static void engine_draw_frame(struct engine* engine)
 		if ( getinternaldata(6) == 1 && engine->proximitySensor == 0 )
 		{
 			engine->proximitySensor = ASensorManager_getDefaultSensor(engine->sensorManager, ASENSOR_TYPE_PROXIMITY);
-			if (engine->proximitySensor != NULL) 
+			if (engine->proximitySensor != NULL)
 			{
 				ASensorEventQueue_enableSensor(engine->sensorEventQueue, engine->proximitySensor);
 				int minRate = ASensor_getMinDelay(engine->proximitySensor);
@@ -209,7 +209,7 @@ static void engine_draw_frame(struct engine* engine)
 		if ( getinternaldata(7) == 1 && engine->lightSensor == 0 )
 		{
 			engine->lightSensor = ASensorManager_getDefaultSensor(engine->sensorManager, ASENSOR_TYPE_LIGHT);
-			if (engine->lightSensor != NULL) 
+			if (engine->lightSensor != NULL)
 			{
 				ASensorEventQueue_enableSensor(engine->sensorEventQueue, engine->lightSensor);
 				int minRate = ASensor_getMinDelay(engine->lightSensor);
@@ -221,7 +221,7 @@ static void engine_draw_frame(struct engine* engine)
 	if ( getinternaldata(8) == 1 && engine->magneticSensor == 0 )
 	{
 		engine->magneticSensor = ASensorManager_getDefaultSensor(engine->sensorManager, ASENSOR_TYPE_MAGNETIC_FIELD);
-		if (engine->magneticSensor != NULL) 
+		if (engine->magneticSensor != NULL)
 		{
 			ASensorEventQueue_enableSensor(engine->sensorEventQueue, engine->magneticSensor);
 			int minRate = ASensor_getMinDelay(engine->magneticSensor);
@@ -230,16 +230,16 @@ static void engine_draw_frame(struct engine* engine)
 	}
 
 	if ( getinternaldata(9) == 1 && engine->rotVectorSensor == 0 )
-	{	  
+	{
 		rotationID = 15;
 		engine->rotVectorSensor = ASensorManager_getDefaultSensor(engine->sensorManager, 15); // ASENSOR_TYPE_GAME_ROTATION_VECTOR
-		if ( engine->rotVectorSensor == 0 ) 
+		if ( engine->rotVectorSensor == 0 )
 		{
 			LOGW("Failed to get sensor 15, trying sensor 11");
 			rotationID = 11;
 			engine->rotVectorSensor = ASensorManager_getDefaultSensor(engine->sensorManager, 11); // ASENSOR_TYPE_ROTATION_VECTOR
 		}
-		if (engine->rotVectorSensor != NULL) 
+		if (engine->rotVectorSensor != NULL)
 		{
 			ASensorEventQueue_enableSensor(engine->sensorEventQueue, engine->rotVectorSensor);
 			int minRate = ASensor_getMinDelay(engine->rotVectorSensor);
@@ -321,7 +321,7 @@ static int32_t engine_handle_input(struct android_app* app, AInputEvent* event)
 							touchmoved( id, x, y );
 						}
 					}
-					else if ( (source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ) 
+					else if ( (source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE )
 					{
 						// mouse
 						mousemoved( 0, x, y );
@@ -397,11 +397,11 @@ static int32_t engine_handle_input(struct android_app* app, AInputEvent* event)
 				}
 			case 7: // mouse movement (Ouya touchpad reports itself as a mouse)
 				{
-					if ( (source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ) 
+					if ( (source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE )
 					{
 						mousemoved( 0, x, y );
 					}
-					else if ( (source & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN ) 
+					else if ( (source & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN )
 					{
 						touchmoved( id, x, y );
 					}
@@ -686,7 +686,7 @@ static void process_input(struct android_app* app, struct android_poll_source* s
     AInputEvent* event = NULL;
     int eventID = 0;
 
-	// This generates lots of log messages like "Failed to receive dispatch signal.  status=-11" which can be avoided by using 
+	// This generates lots of log messages like "Failed to receive dispatch signal.  status=-11" which can be avoided by using
 	// AInputQueue_hasEvents before AInputQueue_getEvent, but AInputQueue_hasEvents can cause ANR crashes in some situations (lots of input events?)
 	// The log messages don't seem to do any harm so leave it as it is
 	while ( (eventID = AInputQueue_getEvent(app->inputQueue, &event)) >= 0 )
@@ -726,7 +726,7 @@ void android_main(struct android_app* state) {
     struct engine engine;
 
     ANativeActivity_setWindowFlags( state->activity, AWINDOW_FLAG_KEEP_SCREEN_ON, 0 );
-	
+
     memset(&engine, 0, sizeof(engine));
     state->userData = &engine;
     state->onAppCmd = engine_handle_cmd;
@@ -737,7 +737,7 @@ void android_main(struct android_app* state) {
 	char szModel[ 256 ];
 	if ( getModel( engine.app->activity, szModel ) )
 	{
-		if ( strcmp( szModel, "ASUS_Z017D" ) == 0 ) 
+		if ( strcmp( szModel, "ASUS_Z017D" ) == 0 )
 		{
 			g_iDisableLightProxSensor = 1; // for some reason this crashes this device
 			LOGW("Disabling light and proximity sensors as they may crash this device");
@@ -767,10 +767,8 @@ void android_main(struct android_app* state) {
         // If animating, we loop until all events are read, then continue
         // to draw the next frame of animation.
 
-		// Use ALooper_pollOnce in a drain loop (ALooper_pollAll is deprecated/obsoleted in NDK r28)
-		do {
-			ident = ALooper_pollOnce( 0, NULL, &events, (void**)&source );
-			if ( ident < 0 ) break;
+        while ( (ident=ALooper_pollOnce( 0, NULL, &events, (void**)&source)) >= 0 )
+        {
             // Process this event.
             if (source != NULL) {
                 source->process(state, source);
@@ -805,12 +803,12 @@ void android_main(struct android_app* state) {
 						break;
 					}
                 }
-            
+
             }
 
             // Check if we are exiting.
-			if (state->destroyRequested != 0)
-			{
+            if (state->destroyRequested != 0)
+            {
             	LOGI("Exiting");
 				// deleting anything here will cause an error if the activity is recreated since the native
 				// side of the end never truely ends. The thread stops but the heap remains. Also can't call
@@ -825,7 +823,7 @@ void android_main(struct android_app* state) {
                 return;
             }
 
-		} while ( ident >= 0 );
+        }
 
         if (engine.animating)
         {

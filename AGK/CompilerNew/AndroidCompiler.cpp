@@ -1,4 +1,5 @@
 #include "CompilerCommon.h"
+#include <time.h>
 
 void* AGK_Compiler::StartTimer( void )
 {

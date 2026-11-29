@@ -27,6 +27,10 @@
     <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
     <uses-permission android:name="horizonos.permission.HAND_TRACKING" />
 
+    <!-- Allow Meta Horizon OS to provide estimated arm joints through XR_FB_body_tracking. -->
+    <uses-feature android:name="com.oculus.software.body_tracking" android:required="false" />
+    <uses-permission android:name="com.oculus.permission.BODY_TRACKING" />
+
     <!-- Enable the Meta OpenXR passthrough extensions for this app. -->
     <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="true" />
 

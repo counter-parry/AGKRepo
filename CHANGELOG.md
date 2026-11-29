@@ -38,3 +38,14 @@ This log covers additions and fixes in the CounterParry fork after the GitHub `m
 ## 2026-10-31 — Generic example comments
 
 - Replaced personal-project references in the Android and Windows OpenXR examples with generic descriptions of forward movement and yaw rotation. This changes comments only.
+
+## 2026-11-01 — Android Vorbis 1.3.7 update
+
+- Updated the shared AGK/libogg Vorbis source, headers, license and release documentation to 1.3.7. Applied Android NDK compatibility fixes to the native polling loop and Android compiler include.
+- Packaged engine/compiler binaries and player libraries remain excluded from this source update; rebuild native libraries to consume the codec changes.
+
+## 2026-11-28 and 2026-11-29 — OpenXR body tracking APIs
+
+- Added optional Android body tracking support for arm joint positions and angles, torso, hips, shoulders, head, legs and feet. Position and angle getters report whether the current joint data is valid. Full body joints are used when the runtime supports the optional Meta extension; otherwise the base body tracker remains available and leg/foot getters report unavailable.
+- Added the matching generic Windows API declarations with unavailable fallbacks. FFVR-specific project files are not included in this repository update.
+- Validation: the generic Android template linked for ARM64 and ARMv7 with NDK 27.0.11718014. Runtime tracking and Windows build behavior were not tested.

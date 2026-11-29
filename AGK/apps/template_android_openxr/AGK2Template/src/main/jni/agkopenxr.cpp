@@ -168,6 +168,11 @@ PFN_xrDestroyHandTrackerEXT        g_xrDestroyHandTrackerEXT = nullptr;
 PFN_xrLocateHandJointsEXT          g_xrLocateHandJointsEXT = nullptr;
 bool                               g_PassthroughSupported = false;
 bool                               g_HandTrackingExtensionSupported = false;
+bool                               g_BodyTrackingExtensionSupported = false;
+bool                               g_FullBodyTrackingExtensionSupported = false;
+PFN_xrCreateBodyTrackerFB          g_xrCreateBodyTrackerFB = nullptr;
+PFN_xrDestroyBodyTrackerFB         g_xrDestroyBodyTrackerFB = nullptr;
+PFN_xrLocateBodyJointsFB           g_xrLocateBodyJointsFB = nullptr;
 #endif
 
 // APP STATUS ///////////////////////////////////////////////////////////////////////////////////////////
@@ -795,6 +800,72 @@ namespace agkopenxr
 
         bool GetLeftHandTrackingActive() { return m_HandTrackingEnabled && m_HandTrackingActive[0]; }
         bool GetRightHandTrackingActive() { return m_HandTrackingEnabled && m_HandTrackingActive[1]; }
+        bool IsBodyTrackingSupported() const { return g_BodyTrackingExtensionSupported && m_bodyTracker != XR_NULL_HANDLE; }
+        bool GetBodyJointPosition(int joint, float *x, float *y, float *z)
+        {
+            if (!x || !y || !z) return false;
+            *x = *y = *z = 0.0f;
+            if (joint < 0 || joint >= m_bodyJointCount) return false;
+            const auto &location = m_bodyJoints[joint];
+            if (!m_bodyActive || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) return false;
+            const auto &p = location.pose.position;
+            RightToLeftCoordinateSystem(p.x, p.y, p.z, *x, *y, *z);
+            return true;
+        }
+        bool GetBodyJointAngles(int joint, float *x, float *y, float *z)
+        {
+            if (!x || !y || !z) return false;
+            *x = *y = *z = 0.0f;
+            if (joint < 0 || joint >= m_bodyJointCount) return false;
+            const auto &location = m_bodyJoints[joint];
+            if (!m_bodyActive || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) return false;
+            const auto &q = location.pose.orientation;
+            XrQuaternionf rotation;
+            RightToLeftCoordinateSystem(q.w, q.x, q.y, q.z, rotation.w, rotation.x, rotation.y, rotation.z);
+            QuaternionToEulerDegrees(rotation.w, rotation.x, rotation.y, rotation.z, *x, *y, *z);
+            return true;
+        }
+        void CreateBodyTracker()
+        {
+            if (!g_BodyTrackingExtensionSupported) return;
+            if (xrGetInstanceProcAddr(m_instance, "xrCreateBodyTrackerFB", (PFN_xrVoidFunction *)&g_xrCreateBodyTrackerFB) != XR_SUCCESS ||
+                xrGetInstanceProcAddr(m_instance, "xrDestroyBodyTrackerFB", (PFN_xrVoidFunction *)&g_xrDestroyBodyTrackerFB) != XR_SUCCESS ||
+                xrGetInstanceProcAddr(m_instance, "xrLocateBodyJointsFB", (PFN_xrVoidFunction *)&g_xrLocateBodyJointsFB) != XR_SUCCESS ||
+                !g_xrCreateBodyTrackerFB || !g_xrDestroyBodyTrackerFB || !g_xrLocateBodyJointsFB)
+            { XR_MESSAGE("XR_FB_body_tracking entry points unavailable."); return; }
+            XrSystemBodyTrackingPropertiesFB bodyProps{XR_TYPE_SYSTEM_BODY_TRACKING_PROPERTIES_FB};
+            XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES}; props.next = &bodyProps;
+            if (XR_FAILED(xrGetSystemProperties(m_instance, m_systemID, &props)) || !bodyProps.supportsBodyTracking)
+            { XR_MESSAGE("XR_FB_body_tracking is enabled but unsupported by this system."); return; }
+            XrSystemPropertiesBodyTrackingFullBodyMETA fullBodyProps{XR_TYPE_SYSTEM_PROPERTIES_BODY_TRACKING_FULL_BODY_META};
+            if (g_FullBodyTrackingExtensionSupported)
+            {
+                props.next = &fullBodyProps;
+                if (XR_FAILED(xrGetSystemProperties(m_instance, m_systemID, &props)))
+                    fullBodyProps.supportsFullBodyTracking = XR_FALSE;
+            }
+            XrBodyTrackerCreateInfoFB info{XR_TYPE_BODY_TRACKER_CREATE_INFO_FB};
+            info.bodyJointSet = (g_FullBodyTrackingExtensionSupported && fullBodyProps.supportsFullBodyTracking)
+                ? XR_BODY_JOINT_SET_FULL_BODY_META : XR_BODY_JOINT_SET_DEFAULT_FB;
+            m_bodyJointCount = info.bodyJointSet == XR_BODY_JOINT_SET_FULL_BODY_META
+                ? XR_FULL_BODY_JOINT_COUNT_META : XR_BODY_JOINT_COUNT_FB;
+            if (XR_FAILED(g_xrCreateBodyTrackerFB(m_session, &info, &m_bodyTracker)))
+            { m_bodyTracker = XR_NULL_HANDLE; XR_MESSAGE("Could not create FB body tracker."); return; }
+            XR_MESSAGE("XR_FB_body_tracking tracker created.");
+        }
+        void PollBodyTracking(XrTime time)
+        {
+            m_bodyActive = false;
+            if (m_bodyTracker == XR_NULL_HANDLE || !g_xrLocateBodyJointsFB) return;
+            XrBodyJointLocationsFB locations{XR_TYPE_BODY_JOINT_LOCATIONS_FB};
+            locations.jointCount = m_bodyJointCount;
+            locations.jointLocations = m_bodyJoints;
+            XrBodyJointsLocateInfoFB locate{XR_TYPE_BODY_JOINTS_LOCATE_INFO_FB};
+            locate.baseSpace = m_WorldSpace;
+            locate.time = time;
+            if (g_xrLocateBodyJointsFB(m_bodyTracker, &locate, &locations) == XR_SUCCESS)
+                m_bodyActive = locations.isActive;
+        }
 
 		// Create passthrough and layer, start passthrough. Expects m_session (XrSession) to be valid.
 		int EnablePassthrough()
@@ -987,6 +1058,8 @@ namespace agkopenxr
 			#ifdef XR_FB_passthrough
 			g_PassthroughSupported = false;
 			g_HandTrackingExtensionSupported = false;
+            g_BodyTrackingExtensionSupported = false;
+            g_FullBodyTrackingExtensionSupported = false;
             m_SimultaneousSupported = false;
 			for (auto &ext : extensionProperties)
 			{
@@ -995,7 +1068,18 @@ namespace agkopenxr
                     m_SimultaneousSupported = true;
                     m_instanceExtensions.push_back(XR_META_SIMULTANEOUS_HANDS_AND_CONTROLLERS_EXTENSION_NAME);
                 }
-				if (strcmp(ext.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0)
+                if (strcmp(ext.extensionName, XR_META_BODY_TRACKING_FULL_BODY_EXTENSION_NAME) == 0)
+                {
+                    g_FullBodyTrackingExtensionSupported = true;
+                    m_instanceExtensions.push_back(XR_META_BODY_TRACKING_FULL_BODY_EXTENSION_NAME);
+                }
+				if (strcmp(ext.extensionName, XR_FB_BODY_TRACKING_EXTENSION_NAME) == 0)
+                {
+                    g_BodyTrackingExtensionSupported = true;
+                    m_instanceExtensions.push_back(XR_FB_BODY_TRACKING_EXTENSION_NAME);
+                    XR_MESSAGE("XR_FB_body_tracking available; enabling optional arm tracking.");
+                }
+                if (strcmp(ext.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0)
 				{
 					g_HandTrackingExtensionSupported = true;
 					m_instanceExtensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
@@ -1657,6 +1741,7 @@ namespace agkopenxr
 
             #ifdef _ANDROID_
             CreateHandTrackers();
+            CreateBodyTracker();
             #endif
 			
 			#ifdef _ANDROID_
@@ -2461,6 +2546,13 @@ namespace agkopenxr
 			SetHandUnavailable(1);
 
             #ifdef _ANDROID_
+            if (m_bodyTracker != XR_NULL_HANDLE && g_xrDestroyBodyTrackerFB)
+            {
+                const XrResult bodyResult = g_xrDestroyBodyTrackerFB(m_bodyTracker);
+                if (XR_FAILED(bodyResult)) XR_MESSAGE("Failed to destroy body tracker (result " << bodyResult << ").");
+                m_bodyTracker = XR_NULL_HANDLE;
+            }
+            m_bodyActive = false;
             if (g_xrDestroyHandTrackerEXT)
             {
                 for (XrHandTrackerEXT &tracker : m_handTrackers)
@@ -2528,6 +2620,9 @@ namespace agkopenxr
 			m_handTrackers[0] = m_handTrackers[1] = XR_NULL_HANDLE;
 			g_PassthroughSupported = false;
 			g_HandTrackingExtensionSupported = false;
+            g_BodyTrackingExtensionSupported = false;
+            g_FullBodyTrackingExtensionSupported = false;
+            g_xrCreateBodyTrackerFB = nullptr; g_xrDestroyBodyTrackerFB = nullptr; g_xrLocateBodyJointsFB = nullptr;
 			g_xrCreateHandTrackerEXT = nullptr;
 			g_xrDestroyHandTrackerEXT = nullptr;
 			g_xrLocateHandJointsEXT = nullptr;
@@ -3594,6 +3689,7 @@ namespace agkopenxr
             m_HandTrackingActive[0] = m_HandTrackingActive[1] = false;
             SetHandUnavailable(0);
             SetHandUnavailable(1);
+            m_bodyActive = false;
 #endif
             #ifdef _XR_DEBUGGING_
             XR_MESSAGE("-- Poll Actions: Start --------------------------------------");
@@ -4314,6 +4410,7 @@ namespace agkopenxr
             #ifdef _ANDROID_
             if (m_HandTrackingEnabled)
                 PollHandTracking(predictedTime);
+            PollBodyTracking(predictedTime);
             #endif
 
             // Haptic Feedback
@@ -4846,6 +4943,10 @@ namespace agkopenxr
 
 #ifdef _ANDROID_
 		bool m_HandTrackingEnabled = false;
+        XrBodyTrackerFB m_bodyTracker = XR_NULL_HANDLE;
+        XrBodyJointLocationFB m_bodyJoints[XR_FULL_BODY_JOINT_COUNT_META] = {};
+        uint32_t m_bodyJointCount = XR_BODY_JOINT_COUNT_FB;
+        bool m_bodyActive = false;
         bool m_HandTrackingActive[2] = {false, false};
         bool m_SimultaneousSupported = false;
 #endif
@@ -5263,6 +5364,55 @@ namespace agkopenxr
 	}
 	bool GetLeftHandTrackingActive() { return openxrapp.GetLeftHandTrackingActive(); }
 	bool GetRightHandTrackingActive() { return openxrapp.GetRightHandTrackingActive(); }
+    bool IsBodyTrackingSupported() { return openxrapp.IsBodyTrackingSupported(); }
+    bool GetLeftUpperArmPosition(float *x,float *y,float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_LEFT_ARM_UPPER_FB,x,y,z); }
+    bool GetLeftLowerArmPosition(float *x,float *y,float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_LEFT_ARM_LOWER_FB,x,y,z); }
+    bool GetRightUpperArmPosition(float *x,float *y,float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_RIGHT_ARM_UPPER_FB,x,y,z); }
+    bool GetRightLowerArmPosition(float *x,float *y,float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_RIGHT_ARM_LOWER_FB,x,y,z); }
+    bool GetLeftUpperArmAngles(float *x, float *y, float *z)
+    {
+        return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_LEFT_ARM_UPPER_FB, x, y, z);
+    }
+    bool GetLeftLowerArmAngles(float *x, float *y, float *z)
+    {
+        return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_LEFT_ARM_LOWER_FB, x, y, z);
+    }
+    bool GetRightUpperArmAngles(float *x, float *y, float *z)
+    {
+        return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_RIGHT_ARM_UPPER_FB, x, y, z);
+    }
+    bool GetRightLowerArmAngles(float *x, float *y, float *z)
+    {
+        return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_RIGHT_ARM_LOWER_FB, x, y, z);
+    }
+    bool GetTorsoAngles(float *x, float *y, float *z)
+    {
+        return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_CHEST_FB, x, y, z);
+    }
+    bool GetTorsoPosition(float *x, float *y, float *z)
+    {
+        return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_CHEST_FB, x, y, z);
+    }
+    bool GetHipsPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_HIPS_FB,x,y,z); }
+    bool GetHipsAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_HIPS_FB,x,y,z); }
+    bool GetLeftShoulderPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_LEFT_SHOULDER_FB,x,y,z); }
+    bool GetLeftShoulderAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_LEFT_SHOULDER_FB,x,y,z); }
+    bool GetRightShoulderPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_RIGHT_SHOULDER_FB,x,y,z); }
+    bool GetRightShoulderAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_RIGHT_SHOULDER_FB,x,y,z); }
+    bool GetHeadPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_HEAD_FB,x,y,z); }
+    bool GetHeadAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_BODY_JOINT_HEAD_FB,x,y,z); }
+    bool GetLeftUpperLegPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_FULL_BODY_JOINT_LEFT_UPPER_LEG_META,x,y,z); }
+    bool GetLeftUpperLegAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_FULL_BODY_JOINT_LEFT_UPPER_LEG_META,x,y,z); }
+    bool GetLeftLowerLegPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_FULL_BODY_JOINT_LEFT_LOWER_LEG_META,x,y,z); }
+    bool GetLeftLowerLegAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_FULL_BODY_JOINT_LEFT_LOWER_LEG_META,x,y,z); }
+    bool GetLeftFootPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_FULL_BODY_JOINT_LEFT_FOOT_ANKLE_META,x,y,z); }
+    bool GetLeftFootAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_FULL_BODY_JOINT_LEFT_FOOT_ANKLE_META,x,y,z); }
+    bool GetRightUpperLegPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_FULL_BODY_JOINT_RIGHT_UPPER_LEG_META,x,y,z); }
+    bool GetRightUpperLegAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_FULL_BODY_JOINT_RIGHT_UPPER_LEG_META,x,y,z); }
+    bool GetRightLowerLegPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_FULL_BODY_JOINT_RIGHT_LOWER_LEG_META,x,y,z); }
+    bool GetRightLowerLegAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_FULL_BODY_JOINT_RIGHT_LOWER_LEG_META,x,y,z); }
+    bool GetRightFootPosition(float *x, float *y, float *z) { return openxrapp.GetBodyJointPosition(XR_FULL_BODY_JOINT_RIGHT_FOOT_ANKLE_META,x,y,z); }
+    bool GetRightFootAngles(float *x, float *y, float *z) { return openxrapp.GetBodyJointAngles(XR_FULL_BODY_JOINT_RIGHT_FOOT_ANKLE_META,x,y,z); }
 	bool GetHandTrackingActive()
 	{
 		return openxrapp.GetHandTrackingActive();
@@ -5277,6 +5427,45 @@ namespace agkopenxr
     void DisableHandTracking() {}
     bool GetLeftHandTrackingActive() { return false; }
     bool GetRightHandTrackingActive() { return false; }
+    bool IsBodyTrackingSupported() { return false; }
+    static bool BodyPoseUnavailable(float *x, float *y, float *z)
+    {
+        if (x) *x = 0.0f;
+        if (y) *y = 0.0f;
+        if (z) *z = 0.0f;
+        return false;
+    }
+    bool GetLeftUpperArmPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetLeftLowerArmPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetRightUpperArmPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetRightLowerArmPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetLeftUpperArmAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetLeftLowerArmAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetRightUpperArmAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetRightLowerArmAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetTorsoAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetTorsoPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x, y, z); }
+    bool GetHipsPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetHipsAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftShoulderPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftShoulderAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightShoulderPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightShoulderAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetHeadPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetHeadAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftUpperLegPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftUpperLegAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftLowerLegPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftLowerLegAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftFootPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetLeftFootAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightUpperLegPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightUpperLegAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightLowerLegPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightLowerLegAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightFootPosition(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+    bool GetRightFootAngles(float *x, float *y, float *z) { return BodyPoseUnavailable(x,y,z); }
+
     bool GetHandTrackingActive() { return false; }
     #endif
 }
