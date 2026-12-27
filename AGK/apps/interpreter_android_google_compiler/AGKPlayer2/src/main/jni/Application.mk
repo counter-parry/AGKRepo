@@ -1,6 +1,8 @@
 # The ARMv7 is significanly faster due to the use of the hardware FPU
 APP_ABI := armeabi-v7a arm64-v8a
-APP_PLATFORM := android-16
+APP_PLATFORM := android-24
 APP_OPTIM := release
 APP_MODULES := android_player
 APP_STL := c++_static
+# 16 KB page size support (required by Google Play for 64-bit native code from 1 Feb 2027)
+APP_SUPPORT_FLEXIBLE_PAGE_SIZES := true

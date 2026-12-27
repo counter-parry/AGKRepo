@@ -5,7 +5,7 @@ buildscript {
         mavenCentral()
     }
     dependencies {
-        classpath 'com.android.tools.build:gradle:8.9.2'
+        classpath 'com.android.tools.build:gradle:9.5.3'
     }
 }
 
@@ -13,7 +13,5 @@ allprojects {
     repositories {
         google()
         mavenCentral()
-        maven { url "https://storage.googleapis.com/snap-kit-build/maven" }
-        maven { url "https://chartboostmobile.bintray.com/Chartboost" }
     }
 }

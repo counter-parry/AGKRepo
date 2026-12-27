@@ -1,23 +1,47 @@
 apply plugin: 'com.android.application'
 
+// AGK Player for Ouya (updated December 2026)
+// - targetSdk 37 (Android 17); Google Play requires API 36+ for new apps and updates from 31 Aug 2026
+// - 16 KB page size support: native library is linked with 16 KB alignment, AGP stores it uncompressed and 16 KB zip-aligned
+// - same library versions as AGK/apps/template_android_google and template_android_amazon
+
 android {
-	namespace 'com.thegamecreators.agk_player2'
-    compileSdkVersion 35
+    namespace 'com.thegamecreators.agk_player2'
+    compileSdk 37
+    ndkVersion '30.0.16248370' // only used if you build the native code through Gradle, jniCompile.bat uses %NDK_PATH%
+    sourceSets.main.jni.srcDirs = []
 
     defaultConfig {
         applicationId "com.thegamecreators.agk_player2"
-        minSdkVersion 21
-        //noinspection ExpiredTargetSdkVersion
-        targetSdkVersion 35
-        ndk{
+        minSdk 24 // Android 7.0, required by Google Mobile Ads 25 (Play services and Firebase need 23)
+        targetSdk 37
+        versionCode 1
+        versionName "1.0.0"
+        ndk {
             abiFilters "armeabi-v7a", "arm64-v8a"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // keep native libraries uncompressed so they are 16 KB aligned in the APK/AAB and load directly from it
+            useLegacyPackaging false
+        }
+        resources {
+            // duplicate metadata files from the Google API client libraries
+            excludes += ['META-INF/INDEX.LIST', 'META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/*.kotlin_module']
         }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
         }
     }
 
@@ -34,6 +58,7 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.4.2' // Android Support
+    implementation 'androidx.appcompat:appcompat:1.8.0'
+    implementation 'androidx.core:core:1.20.0'
     implementation files('libs/ouya-sdk.jar')
 }

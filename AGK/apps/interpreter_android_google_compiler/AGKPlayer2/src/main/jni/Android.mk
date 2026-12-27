@@ -87,6 +87,9 @@ LOCAL_CPPFLAGS += -fexceptions -std=c++11
 # use arm instead of thumb instructions
 LOCAL_ARM_MODE := arm
 
+# 16 KB page size support (required by Google Play for 64-bit native code from 1 Feb 2027)
+LOCAL_LDFLAGS += -Wl,-z,max-page-size=16384
+
 include $(BUILD_SHARED_LIBRARY)
 
 ### build the native support library ###
