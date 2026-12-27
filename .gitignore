@@ -1,6 +1,36 @@
 .gradle/
 .idea/
 .vs/
+
+# Local build outputs and generated IDE files
+**/build/
+**/obj/
+**/jniObjs/
+**/Debug*/
+**/Release*/
+AGK_Build/Builds/
+AGK_Build/Temp/
+*.log
+*.pdb
+*.ilk
+*.obj
+*.o
+*.a
+*.so
+*.dylib
+*.class
+*.apk
+*.aab
+*.dex
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Local signing credentials
+AGK_Build/Signing/*.keystore
+AGK_Build/Signing/*.jks
+AGK_Build/Signing/password.txt
+**/debug.keystore
 AGK/apps/interpreter_android_google/AGKPlayer2/build
 AGK/apps/interpreter_android_amazon/AGKPlayer2/build
 AGK/apps/interpreter_android_ouya/AGKPlayer2/build

@@ -26732,7 +26732,8 @@ void agk::SetMusicLoopCountOGG(uint32_t musicID, int loop)
 
 //****f* Sound/Recording/RecordSound
 // FUNCTION
-//   Not yet functional.
+//   Saves a static triangle-list object as an OBJ file. World transforms are
+//   baked into vertex positions; normals and primary UVs are exported when available.
 // INPUTS
 //   szFilename -- The file to save the sound to.
 // SOURCE

@@ -33,6 +33,14 @@ Small changes to any pre-API 35 projects include:
 - Ensure that any Android Studio project points to JDK 17 (via "Settings>Build,Exe&Dep>Build Tools>Gradle>GradleJDK")
 - Update InAppPurchase.java to comply with Google Billing 7.1.1
 
+## Tier 2 Google Play and Amazon templates (CounterParry fork)
+`AGK/apps/template_android_google` and `AGK/apps/template_android_amazon` are updated for the store rules that apply from 2026:
+- Android Gradle Plugin 9.5 with a Gradle 9.9 wrapper, JDK 17 or newer (JDK 21 recommended)
+- compileSdk and targetSdk 37 (Google Play requires API 36 or newer from 31 August 2026), minSdk 24
+- 16 KB page size support (required by Google Play from 1 February 2027): build the native code with NDK r28 or newer, or any NDK using the included `-Wl,-z,max-page-size=16384` link flag
+- Play Billing 9, Play In-App Review 2 (replaces the old Play Core library), Play Games Services v2, current AdMob/UMP/Firebase, Chartboost 9
+- Amazon uses the Appstore SDK 3. In-app purchasing needs your `AppstoreAuthenticationKey.pem` from the Amazon Developer Console in `src/main/assets`
+
 ## Sequence to build AGK Studio
 You need to open in Android Studio and build these projects once before attempting to compile AGK:
 - \AGK\apps\interpreter_android_google
