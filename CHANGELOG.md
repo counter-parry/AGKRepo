@@ -39,13 +39,69 @@ This log covers additions and fixes in the CounterParry fork after the GitHub `m
 
 - Replaced personal-project references in the Android and Windows OpenXR examples with generic descriptions of forward movement and yaw rotation. This changes comments only.
 
-## 2026-11-01 — Android Vorbis 1.3.7 update
+## 2026-11-01 — Android Vorbis security update
 
-- Updated the shared AGK/libogg Vorbis source, headers, license and release documentation to 1.3.7. Applied Android NDK compatibility fixes to the native polling loop and Android compiler include.
-- Packaged engine/compiler binaries and player libraries remain excluded from this source update; rebuild native libraries to consume the codec changes.
+- Updated shared AGK/libogg Vorbis implementation from 1.3.5 to upstream stable 1.3.7, including source, internal/public headers and tables. Added upstream license, release notes and generic build/provenance notes. Existing Ogg implementation and platform typedefs are preserved.
+- Applied NDK 27 compatibility fixes: android_common_native/main.c uses ALooper_pollOnce; CompilerNew/AndroidCompiler.cpp explicitly includes time.h.
+- Refreshed both ARM shared engine archives, compiler dependency archives and 20 packaged player libraries across the ten generic Android player/template projects from validated development builds. Compiled binaries remain excluded by existing Git ignore rules. No personal application folders, APKs, signing files, local properties or unrelated configuration were copied.
+- Validation: all 95 directly copied files match development originals byte-for-byte; VORBIS-UPDATE.md was tailored to this generic tree. Both shared engine archives and all 20 packaged players contain 1.3.7 and no 1.3.5 marker. Development validation passed 528 upstream encode/decode cases and Android native builds; this staging tree was not independently rebuilt or device-tested.
+- Limitations: installed NDK 27 builds non-VR native apps for API 21+, OpenXR for API 24+; legacy Gradle minimum-SDK declarations are unchanged. Full engine rebuild still has an unrelated Vulkan/glslang compiler error. Existing APK/AAB files require rebuilding and signing. No commit or push performed.
 
-## 2026-11-28 and 2026-11-29 — OpenXR body tracking APIs
+## 2026-11-28 — Add Android OpenXR arm position commands
 
-- Added optional Android body tracking support for arm joint positions and angles, torso, hips, shoulders, head, legs and feet. Position and angle getters report whether the current joint data is valid. Full body joints are used when the runtime supports the optional Meta extension; otherwise the base body tracker remains available and leg/foot getters report unavailable.
-- Added the matching generic Windows API declarations with unavailable fallbacks. FFVR-specific project files are not included in this repository update.
-- Validation: the generic Android template linked for ARM64 and ARMv7 with NDK 27.0.11718014. Runtime tracking and Windows build behavior were not tested.
+- Updated only the generic `template_android_openxr` template's `agkopenxr.cpp`, `agkopenxr.h`, and `AndroidManifest.xml`. It optionally enables `XR_FB_body_tracking`, manages and polls the body tracker, and exposes `IsBodyTrackingSupported()`, `GetLeftUpperArmPosition()`, `GetLeftLowerArmPosition()`, `GetRightUpperArmPosition()`, and `GetRightLowerArmPosition()`. Position getters return valid current-frame coordinates or `false` with zeroed outputs when data is unavailable.
+- Added Meta's install-time body tracking permission and optional feature declaration. FFVR-specific project files were excluded from this GitHub preparation update.
+- Validation: the staging files match the development copies byte-for-byte, the manifest parses with the body tracking permission/optional feature, and all API names are present. The staging template compiled and linked with NDK 27.0.11718014 for ARM64 and ARMv7. Existing `Core.cpp` joystick cast warnings and an NDK API 24/minimum-SDK warning remain. No APK or headset test was performed.
+
+
+## 2026-11-28 — Arm angles and torso pose
+
+- Added `GetLeftUpperArmAngles`, `GetLeftLowerArmAngles`, `GetRightUpperArmAngles`, `GetRightLowerArmAngles`, `GetTorsoAngles`, and `GetTorsoPosition` to the OpenXR template API. All take three float output pointers and return a validity flag. Android angles use AGK world-space X/Y/Z degrees. The torso commands use the chest joint, with position in meters in the same space as the arm positions. Position and orientation validity are independent.
+- Synchronized the generic Android and Windows sources and headers. Windows returns unavailable for body poses. The generic Android native library built and linked for ARM64 and ARMv7 with NDK 27. Device behavior and the Windows build remain unverified.
+
+
+## 2026-11-29 — Add extended body position and rotation commands
+
+- Added position and angle functions for hips, left/right shoulders, head, left/right upper and lower legs, and left/right feet. The foot command uses the ankle joint. Each function takes three float output pointers and returns a validity flag.
+- The Android templates now request the optional XR_META_body_tracking_full_body extension and query runtime support before creating the 84-joint skeleton. When that extension is unavailable, the existing 70-joint body tracking remains active and leg/foot getters report unavailable. Windows functions return unavailable.
+- Updated the generic Android/Windows OpenXR headers and implementations, FFVR-new and BrazilFencingClub outside.h bridges, the generic GitHub preparation copies, and the development/GitHub changelogs.
+- Validation: NDK 27 builds linked for the generic Android template, FFVR-new template, and generic GitHub staging template on ARM64 and ARMv7. Temporary callers compiled through FFVR-new and BrazilFencingClub outside.h and linked all new commands to their respective libraries for both ABIs. Hardware tracking and Windows compilation were not tested.
+
+
+## 2026-12-04 — Use hand tracking after a Touch controller is set down
+
+- Updated `PollHandTracking()` in the active Android and Windows `agkopenxr.cpp` implementations in both `AGKRepo-For_My_Development` and `AGKRepo-For_Updating_Github` (six files). It compares valid palm and controller poses in `m_WorldSpace`. Within 20 cm it preserves controller pose and input, including joystick movement; farther away it activates the hand and applies hand tracking. Missing or invalid joints leave valid controller state intact.
+- Validation: the `PollHandTracking()` function bodies match across all six files. NDK 27 builds of the generic Android development template, FFVR-new Android template, and GitHub-staging Android template completed for ARM64 and ARMv7. No Windows build or headset runtime check was performed. The legacy `template_android_openxr_ffvr_OLD` source has no `PollHandTracking()` implementation and was not changed.
+- No FFVR project files were added to GitHub staging. Changes are local; no commit or push was performed.
+
+
+## 2026-12-04 — Propagate latest FFVR-new OpenXR update
+
+- Synchronized `agkopenxr.cpp` from the active Android FFVR-new template to the active generic Android, generic Windows, FFVR Windows, and GitHub-staging Android/Windows OpenXR templates. Android/Windows platform selection remains specific to each file. The update tracks successful activation of META simultaneous hands/controllers tracking through `m_SimultaneousActive`, and exposes `GetBodyTrackingWorldOffset()` with a zero-valued Windows fallback.
+- Declared `GetBodyTrackingWorldOffset()` in the six matching `agkopenxr.h` API headers so the command is available to template callers. The FFVR-new `outside.h` bridge already declared it.
+- Validation: all six active `.cpp` files match the FFVR-new source after normalizing only the Android/Windows define. NDK 27 builds succeeded for the generic Android development template, FFVR-new Android template, and GitHub-staging Android template on ARM64 and ARMv7. Existing warnings include joystick integer-to-pointer casts and APP_PLATFORM android-24 exceeding manifest minSdkVersion. Windows compilation and headset/runtime behavior were not checked.
+- The legacy FFVR_OLD template and untouched original repository copies were left unchanged because they lack the current body/simultaneous-tracking implementation. No FFVR application project files were changed. GitHub staging remains local; no commit or push was performed.
+
+
+## 2026-12-11 — Keep Android OpenXR alive across headset window loss
+
+- Updated `agkopenxr.cpp` and `main.c` in the development Android generic, Android FFVR-new, Android FFVR_OLD, and GitHub-staging Android generic templates. `APP_CMD_TERM_WINDOW` now clears the native window and stops drawing without setting `Shutdown_Status`; `APP_CMD_INIT_WINDOW` re-enables drawing when Android restores the window. The real `APP_CMD_DESTROY` shutdown handling remains intact.
+- Validation: structural checks passed for all three active Android templates, confirming the temporary window-loss path no longer sets shutdown, window initialization reenables drawing, and the OpenXR `STOPPING`/`READY` session end/restart handling remains present. The FFVR_OLD window-loss path also passed the shutdown check. No Android NDK rebuild or headset removal/return test was run.
+- The GitHub staging folder was updated locally; no commit or push was performed.
+
+## 2026-12-17 — Add SaveObject OBJ export support
+
+- Updated `AGK/common/Source/cObject3D.cpp` with static triangle-list, triangle-strip, and triangle-fan OBJ export. Positions and normals include the object's world transform; primary UVs include AGK stage transforms and atlas-subimage bounds. Meshes export as OBJ groups and receive MTL materials with diffuse/emissive colors, alpha, and copied diffuse texture sidecars, including atlas images.
+- Added preflight validation for mesh data, attributes, primitive types, index lists, and index ranges. Errors identify affected meshes; malformed input is rejected before output files are opened. Unsafe group identifiers are sanitized, unsafe MTL/texture sidecar filename bytes are percent-encoded, and OBJ/MTL references use the generated safe names.
+- Updated `AGK/common/Source/Wrapper.cpp` SaveObject API documentation. Existing unrelated Wrapper.cpp content was preserved.
+- Validation: compiled the Linux engine source and ran a temporary AGK app under Xvfb/llvmpipe. A textured cube saved to a path containing spaces, `#`, and `%`; its encoded MTL and diffuse texture references resolved, the copied texture matched its source checksum, and the OBJ reloaded with one mesh. A mesh missing vertex data was rejected without creating OBJ/MTL files. Temporary test artifacts were removed. The build reports the existing unrelated matrix-copy warning in `AGKShader.h`.
+- Limitations: SaveObject exports static geometry; hierarchy and animation are not preserved. Lightmaps and tangent-space normal maps are not exported. Windows/Android runtime behavior was not tested. AGK's `cFile` write methods do not expose status for detecting errors after output files open.
+
+## 2026-12-27 — Update Google Play and Amazon Android templates for current store requirements
+
+- `template_android_google` and `template_android_amazon` now build with Android Gradle Plugin 9.5.3 and a Gradle 9.9.4 wrapper. Both use compileSdk and targetSdk 37 and minSdk 24, with the namespace and version set in `build.gradle`. Google Play requires targetSdk 36 or newer from 31 August 2026.
+- Native code is linked with 16 KB ELF alignment (`APP_SUPPORT_FLEXIBLE_PAGE_SIZES`, `-Wl,-z,max-page-size=16384`) and packaged uncompressed. ARCore was updated to 1.58.0. Google Play requires 16 KB page size support from 1 February 2027.
+- Google libraries: Play Billing 9.2.1 (new product-details result and pending purchases parameters); `play:review` 2.0.2 replaces the old `play:core`, which Play rejects for targetSdk 34 and newer. Play Games now uses the v2 module. Also updated: Mobile Ads 25.6.0, UMP 4.0.0, Firebase BoM 35.3.0, Location 21.4.0, and Google API Client 2.9.4. Drive cloud data now uses the Identity `AuthorizationClient`, since Google Sign-In was removed from Play services auth 22. Snap Creative Kit is now 3.0.0.
+- Chartboost moved to SDK 9.14.1 with the new `Interstitial`/`Rewarded` API; the public `ChartboostSDK` methods are unchanged. The Amazon template now uses Amazon Appstore SDK 3.0.9 in place of the standalone IAP 2.0 jar.
+- Manifests: `appCategory="game"`, the predictive-back opt-out (so the back key still reaches AGK as Escape), `POST_NOTIFICATIONS` with a `PostNotifications` permission name, capped storage permissions, and receivers and services that are no longer exported.
+- Validation: both templates built release APKs, and Google also built an AAB, from clean copies with `./gradlew`. `zipalign -c -P 16` passed, all arm64-v8a libraries have 16 KB alignment, and targetSdk is 37. No device runtime test was performed.

@@ -19,6 +19,84 @@
 using namespace AGK;
 using namespace std;
 
+static bool CopyAGKFile( const char *szSource, const char *szDestination )
+{
+	cFile source;
+	if ( !source.OpenToRead( szSource ) ) return false;
+
+	uint32_t fileSize = source.GetSize();
+	cFile destination;
+	if ( !destination.OpenToWrite( szDestination ) )
+	{
+		source.Close();
+		return false;
+	}
+
+	char buffer[ 4096 ];
+	uint32_t copied = 0;
+	bool success = true;
+	while ( copied < fileSize )
+	{
+		uint32_t chunkSize = fileSize - copied;
+		if ( chunkSize > sizeof(buffer) ) chunkSize = sizeof(buffer);
+		int bytesRead = source.ReadData( buffer, chunkSize );
+		if ( bytesRead <= 0 )
+		{
+			success = false;
+			break;
+		}
+
+		destination.WriteData( buffer, (uint32_t)bytesRead );
+		copied += (uint32_t)bytesRead;
+	}
+
+	destination.Flush();
+	if ( copied != fileSize || destination.GetSize() != fileSize ) success = false;
+	destination.Close();
+	source.Close();
+	if ( !success ) cFile::DeleteFile( szDestination );
+	return success;
+}
+
+static void MakeOBJSafeFileComponent( const char *szInput, uString &output )
+{
+	static const char hex[] = "0123456789ABCDEF";
+	output.ClearTemp();
+	if ( !szInput ) return;
+
+	for ( const unsigned char *p = (const unsigned char*)szInput; *p; ++p )
+	{
+		unsigned char c = *p;
+		if ( (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		     (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' )
+		{
+			output.AppendAscii( c );
+		}
+		else
+		{
+			output.AppendAscii( '%' );
+			output.AppendAscii( hex[ c >> 4 ] );
+			output.AppendAscii( hex[ c & 0x0F ] );
+		}
+	}
+	if ( output.GetLength() == 0 ) output.SetStr( "AGKObject" );
+}
+
+static void MakeOBJSafeIdentifier( const char *szInput, uString &output )
+{
+	output.ClearTemp();
+	if ( !szInput ) return;
+
+	for ( const unsigned char *p = (const unsigned char*)szInput; *p; ++p )
+	{
+		unsigned char c = *p;
+		bool safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		            (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+		output.AppendAscii( safe ? c : '_' );
+	}
+	if ( output.GetLength() == 0 ) output.SetStr( "Mesh" );
+}
+
 cObject3D* cObject3D::g_pAllObjects = 0;
 
 void cObject3D::ReloadAll()
@@ -1383,11 +1461,19 @@ void cObject3D::LoadAGOAscii( const char *szFilename, float height )
 
 void cObject3D::SaveObject( const char *szFilename )
 {
-	Assimp::Exporter exporter;
-	aiScene *pScene = 0;
-	const char *szPath = 0;
-	const char *szExt = strrchr( szFilename, '.' );
-	if ( !szExt ) 
+	if ( !szFilename || !*szFilename )
+	{
+		agk::Error( "Failed to save object, invalid filename" );
+		return;
+	}
+
+	const char *baseName = szFilename;
+	const char *baseSlash = strrchr( szFilename, '/' );
+	const char *baseBackslash = strrchr( szFilename, '\\' );
+	if ( baseBackslash && (!baseSlash || baseBackslash > baseSlash) ) baseSlash = baseBackslash;
+	if ( baseSlash ) baseName = baseSlash+1;
+	const char *szExt = strrchr( baseName, '.' );
+	if ( !szExt )
 	{
 		agk::Error( "Failed to save object, no file extension found" );
 		return;
@@ -1395,30 +1481,377 @@ void cObject3D::SaveObject( const char *szFilename )
 
 	uString sExt( szExt );
 	sExt.Lower();
-
-	int found = -1;
-	for( uint32_t i = 0, end = (uint32_t)exporter.GetExportFormatCount(); i < end; ++i ) 
+	if ( sExt.CompareTo( ".obj" ) != 0 )
 	{
-		const aiExportFormatDesc* const e = exporter.GetExportFormatDescription( i );
-		if ( sExt.CompareTo( e->fileExtension ) == 0 ) 
-		{
-			found = i;
-			break;
-		}
-	}
-
-	if ( found < 0 )
-	{
-		agk::Error( "Failed to save object, unrecognised fileextension. Only .DAE and .OBJ are currently supported" );
+		agk::Error( "Failed to save object, only .OBJ files are currently supported" );
 		return;
 	}
 
-	const aiExportFormatDesc* const e = exporter.GetExportFormatDescription( found );
+	if ( m_iNumMeshes == 0 || !m_pMeshes )
+	{
+		agk::Error( "Failed to save object, object has no meshes" );
+		return;
+	}
 
-	// Todo
-	//pScene = new aiScene();
-	//pScene->mNumMeshes = m_iNumMeshes;
-	//exporter.Export( pScene, e->id, szPath );
+	// Validate all geometry before opening the output files so unsupported or
+	// malformed meshes do not leave a partial OBJ/MTL pair behind.
+	for ( uint32_t meshIndex = 0; meshIndex < m_iNumMeshes; ++meshIndex )
+	{
+		cMesh *pMesh = m_pMeshes[ meshIndex ];
+		if ( !pMesh )
+		{
+			uString err;
+			err.Format( "Failed to save OBJ, mesh %u is missing", meshIndex );
+			agk::Error( err );
+			return;
+		}
+
+		cMesh *pDataMesh = pMesh->m_pSharedVertices ? pMesh->m_pSharedVertices : pMesh;
+		if ( pDataMesh->m_iNumRawVertices == 0 || !pDataMesh->m_pVertexAttribs || pDataMesh->m_iPosAttrib < 0 || pDataMesh->m_iPosAttrib >= pDataMesh->m_iNumAttribs || !pDataMesh->m_pVertexAttribs[ pDataMesh->m_iPosAttrib ].m_pData )
+		{
+			uString err;
+			err.Format( "Failed to save OBJ, mesh %u vertex data is unavailable", meshIndex );
+			agk::Error( err );
+			return;
+		}
+		if ( pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLES &&
+		     pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLE_STRIP &&
+		     pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLE_FAN )
+		{
+			uString err;
+			err.Format( "Failed to save OBJ, mesh %u uses an unsupported primitive type", meshIndex );
+			agk::Error( err );
+			return;
+		}
+
+		AGKVertexAttrib *pUVs = pDataMesh->m_iUVAttrib >= 0 && pDataMesh->m_iUVAttrib < pDataMesh->m_iNumAttribs ? &pDataMesh->m_pVertexAttribs[ pDataMesh->m_iUVAttrib ] : 0;
+		AGKVertexAttrib *pNormals = pDataMesh->m_iNormAttrib >= 0 && pDataMesh->m_iNormAttrib < pDataMesh->m_iNumAttribs ? &pDataMesh->m_pVertexAttribs[ pDataMesh->m_iNormAttrib ] : 0;
+		if ( (pDataMesh->m_iUVAttrib >= pDataMesh->m_iNumAttribs) || (pDataMesh->m_iNormAttrib >= pDataMesh->m_iNumAttribs) )
+		{
+			uString err;
+			err.Format( "Failed to save OBJ, mesh %u has an invalid vertex attribute index", meshIndex );
+			agk::Error( err );
+			return;
+		}
+		if ( pUVs && !pUVs->m_pData ) pUVs = 0;
+		if ( pNormals && !pNormals->m_pData ) pNormals = 0;
+		AGKVertexAttrib *pPositions = &pDataMesh->m_pVertexAttribs[ pDataMesh->m_iPosAttrib ];
+		if ( pPositions->m_iComponents < 3 || (pUVs && pUVs->m_iComponents < 2) || (pNormals && pNormals->m_iComponents < 3) )
+		{
+			uString err;
+			err.Format( "Failed to save OBJ, mesh %u has an invalid vertex attribute", meshIndex );
+			agk::Error( err );
+			return;
+		}
+
+		uint32_t numIndices = pMesh->m_iNumRawIndices;
+		uint32_t *pIndices = pMesh->m_pRawIndices;
+		if ( numIndices == 0 )
+		{
+			pIndices = pDataMesh->m_pRawIndices;
+			numIndices = pDataMesh->m_iNumRawIndices;
+		}
+		if ( numIndices == 0 ) numIndices = pDataMesh->m_iNumRawVertices;
+		if ( (pMesh->m_iPrimitiveType == AGK_PRIMITIVE_TRIANGLES && numIndices % 3 != 0) ||
+		     (pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLES && numIndices < 3) ||
+		     (numIndices > 0 && !pIndices && numIndices != pDataMesh->m_iNumRawVertices) )
+		{
+			uString err;
+			err.Format( "Failed to save OBJ, mesh %u has an invalid triangle index list", meshIndex );
+			agk::Error( err );
+			return;
+		}
+		if ( pIndices )
+		{
+			for ( uint32_t i = 0; i < numIndices; ++i )
+			{
+				if ( pIndices[i] >= pDataMesh->m_iNumRawVertices )
+				{
+					uString err;
+					err.Format( "Failed to save OBJ, mesh %u index %u is outside the vertex range", meshIndex, i );
+					agk::Error( err );
+					return;
+				}
+			}
+		}
+	}
+
+	cFile outFile;
+	if ( !outFile.OpenToWrite( szFilename ) )
+	{
+		uString err( "Failed to open OBJ file for writing: " );
+		err.Append( szFilename );
+		agk::Error( err );
+		return;
+	}
+
+	uString mtlBaseName;
+	uString rawModelStem;
+	rawModelStem.SetStrN( baseName, (uint32_t)(szExt-baseName) );
+	MakeOBJSafeFileComponent( rawModelStem.GetStr(), mtlBaseName );
+	mtlBaseName.Append( ".mtl" );
+	uString mtlPath;
+	mtlPath.SetStrN( szFilename, (uint32_t)(baseName-szFilename) );
+	mtlPath.Append( mtlBaseName );
+	cFile mtlFile;
+	if ( !mtlFile.OpenToWrite( mtlPath ) )
+	{
+		outFile.Close();
+		cFile::DeleteFile( szFilename );
+		uString err( "Failed to open OBJ material file for writing: " );
+		err.Append( mtlPath );
+		agk::Error( err );
+		return;
+	}
+
+	uString mtlReference;
+	mtlReference.Format( "mtllib %s", mtlBaseName.GetStr() );
+
+	outFile.WriteLine( "# OBJ exported by AGK" );
+	outFile.WriteLine( mtlReference );
+	uint32_t vertexOffset = 0;
+	uint32_t uvOffset = 0;
+	uint32_t normalOffset = 0;
+	AGKMatrix4 matWorld;
+	matWorld.MakeWorld( rotFinal(), posFinal(), scaleFinal() );
+	AGKVector objectScale = scaleFinal();
+	AGKVector normalScale( objectScale.x != 0 ? 1.0f/fabs(objectScale.x) : 0,
+	                       objectScale.y != 0 ? 1.0f/fabs(objectScale.y) : 0,
+	                       objectScale.z != 0 ? 1.0f/fabs(objectScale.z) : 0 );
+	AGKMatrix3 matWorldNorm;
+	matWorldNorm.MakeWorld( rotFinal(), normalScale );
+
+	for ( uint32_t meshIndex = 0; meshIndex < m_iNumMeshes; ++meshIndex )
+	{
+		cMesh *pMesh = m_pMeshes[ meshIndex ];
+		if ( !pMesh ) continue; // Preflight validation above rejects missing meshes.
+
+		uString materialName;
+		materialName.Format( "AGKMaterial%u", meshIndex );
+		uString materialLine;
+		materialLine.Format( "newmtl %s", materialName.GetStr() );
+		mtlFile.WriteLine( materialLine );
+		materialLine.Format( "Kd %.9g %.9g %.9g", m_Color.x, m_Color.y, m_Color.z );
+		mtlFile.WriteLine( materialLine );
+		materialLine.Format( "Ke %.9g %.9g %.9g", m_ColorEmissive.x, m_ColorEmissive.y, m_ColorEmissive.z );
+		mtlFile.WriteLine( materialLine );
+		materialLine.Format( "d %.9g", m_fAlpha );
+		mtlFile.WriteLine( materialLine );
+		cImage *pDiffuseImage = pMesh->GetImage( 0 );
+		cImage *pDiffuseFileImage = pDiffuseImage ? pDiffuseImage->GetRootImage() : 0;
+		if ( pDiffuseFileImage && pDiffuseFileImage->GetPath() && *pDiffuseFileImage->GetPath() )
+		{
+			const char *sourceTexturePath = pDiffuseFileImage->GetPath();
+			const char *sourceBaseName = sourceTexturePath;
+			const char *sourceSlash = strrchr( sourceTexturePath, '/' );
+			const char *sourceBackslash = strrchr( sourceTexturePath, '\\' );
+			if ( sourceBackslash && (!sourceSlash || sourceBackslash > sourceSlash) ) sourceSlash = sourceBackslash;
+			if ( sourceSlash ) sourceBaseName = sourceSlash+1;
+			const char *sourceExtension = strrchr( sourceBaseName, '.' );
+
+			uString textureStem;
+			textureStem.SetStrN( mtlBaseName.GetStr(), mtlBaseName.GetLength()-4 );
+			uString safeTextureExtension;
+			if ( sourceExtension ) MakeOBJSafeFileComponent( sourceExtension, safeTextureExtension );
+			uString textureFileName;
+			textureFileName.Format( "%s_mesh%u_diffuse%s", textureStem.GetStr(), meshIndex, safeTextureExtension.GetStr() );
+
+			uString textureOutputPath;
+			textureOutputPath.SetStrN( szFilename, (uint32_t)(baseName-szFilename) );
+			textureOutputPath.Append( textureFileName );
+
+			uString sourceRealPath( sourceTexturePath );
+			uString destinationRealPath( textureOutputPath );
+			bool sameFile = false;
+			if ( agk::GetRealPath( sourceRealPath ) )
+			{
+				if ( strncmp( destinationRealPath.GetStr(), "raw:", 4 ) == 0 ) destinationRealPath.SetStr( destinationRealPath.GetStr()+4 );
+				else agk::PlatformGetFullPathWrite( destinationRealPath );
+				sourceRealPath.Replace( '\\', '/' );
+				destinationRealPath.Replace( '\\', '/' );
+				#ifdef _WIN32
+				sourceRealPath.Lower();
+				destinationRealPath.Lower();
+				#endif
+				sameFile = sourceRealPath.CompareTo( destinationRealPath ) == 0;
+			}
+
+			if ( sameFile || CopyAGKFile( sourceTexturePath, textureOutputPath ) )
+			{
+				materialLine.Format( "map_Kd %s", textureFileName.GetStr() );
+				mtlFile.WriteLine( materialLine );
+			}
+			else
+			{
+				uString warning( "Failed to copy OBJ diffuse texture: " );
+				warning.Append( sourceTexturePath );
+				agk::Warning( warning );
+			}
+		}
+		mtlFile.WriteLine( "" );
+
+		// Instances can share their source mesh's raw vertex attributes.
+		cMesh *pDataMesh = pMesh->m_pSharedVertices ? pMesh->m_pSharedVertices : pMesh;
+		if ( pDataMesh->m_iNumRawVertices == 0 || !pDataMesh->m_pVertexAttribs || pDataMesh->m_iPosAttrib < 0 || !pDataMesh->m_pVertexAttribs[ pDataMesh->m_iPosAttrib ].m_pData )
+		{
+			outFile.Close();
+			agk::Error( "Failed to save OBJ, mesh vertex data is unavailable" );
+			return;
+		}
+		if ( pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLES &&
+		     pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLE_STRIP &&
+		     pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLE_FAN )
+		{
+			outFile.Close();
+			agk::Error( "Failed to save OBJ, only triangle, triangle-strip, and triangle-fan meshes are currently supported" );
+			return;
+		}
+
+		AGKVertexAttrib *pPositions = &pDataMesh->m_pVertexAttribs[ pDataMesh->m_iPosAttrib ];
+		AGKVertexAttrib *pUVs = pDataMesh->m_iUVAttrib >= 0 ? &pDataMesh->m_pVertexAttribs[ pDataMesh->m_iUVAttrib ] : 0;
+		AGKVertexAttrib *pNormals = pDataMesh->m_iNormAttrib >= 0 ? &pDataMesh->m_pVertexAttribs[ pDataMesh->m_iNormAttrib ] : 0;
+		if ( pUVs && !pUVs->m_pData ) pUVs = 0;
+		if ( pNormals && !pNormals->m_pData ) pNormals = 0;
+		if ( pPositions->m_iComponents < 3 || (pUVs && pUVs->m_iComponents < 2) || (pNormals && pNormals->m_iComponents < 3) )
+		{
+			outFile.Close();
+			agk::Error( "Failed to save OBJ, mesh has an invalid vertex attribute" );
+			return;
+		}
+
+		float *pVertexData = (float*) pPositions->m_pData;
+		float *pUVData = pUVs ? (float*) pUVs->m_pData : 0;
+		float *pNormalData = pNormals ? (float*) pNormals->m_pData : 0;
+		for ( uint32_t i = 0; i < pDataMesh->m_iNumRawVertices; ++i )
+		{
+			AGKVector vertex( pVertexData[ i*pPositions->m_iComponents ], pVertexData[ i*pPositions->m_iComponents+1 ], pVertexData[ i*pPositions->m_iComponents+2 ] );
+			vertex.Mult( matWorld );
+			uString line;
+			line.Format( "v %.9g %.9g %.9g", vertex.x, vertex.y, vertex.z );
+			outFile.WriteLine( line.GetStr() );
+		}
+		if ( pUVs )
+		{
+			for ( uint32_t i = 0; i < pDataMesh->m_iNumRawVertices; ++i )
+			{
+				uString line;
+				float u = pUVData[ i*pUVs->m_iComponents ];
+				float v = pUVData[ i*pUVs->m_iComponents+1 ];
+				if ( pDiffuseImage )
+				{
+					u = u*pMesh->GetUVScaleU( 0 ) + pMesh->GetUVOffsetU( 0 );
+					v = v*pMesh->GetUVScaleV( 0 ) + pMesh->GetUVOffsetV( 0 );
+					if ( pDiffuseImage->HasModifiedUVs() )
+					{
+						u = u*(pDiffuseImage->GetU2()-pDiffuseImage->GetU1()) + pDiffuseImage->GetU1();
+						v = v*(pDiffuseImage->GetV2()-pDiffuseImage->GetV1()) + pDiffuseImage->GetV1();
+					}
+				}
+				line.Format( "vt %.9g %.9g", u, v );
+				outFile.WriteLine( line.GetStr() );
+			}
+		}
+		if ( pNormals )
+		{
+			for ( uint32_t i = 0; i < pDataMesh->m_iNumRawVertices; ++i )
+			{
+				AGKVector normal( pNormalData[ i*pNormals->m_iComponents ], pNormalData[ i*pNormals->m_iComponents+1 ], pNormalData[ i*pNormals->m_iComponents+2 ] );
+				normal.Mult( matWorldNorm );
+				normal.Normalize();
+				uString line;
+				line.Format( "vn %.9g %.9g %.9g", normal.x, normal.y, normal.z );
+				outFile.WriteLine( line.GetStr() );
+			}
+		}
+
+		uint32_t numIndices = pMesh->m_iNumRawIndices;
+		uint32_t *pIndices = pMesh->m_pRawIndices;
+		if ( numIndices == 0 )
+		{
+			pIndices = pDataMesh->m_pRawIndices;
+			numIndices = pDataMesh->m_iNumRawIndices;
+		}
+		if ( numIndices == 0 ) numIndices = pDataMesh->m_iNumRawVertices;
+		if ( (pMesh->m_iPrimitiveType == AGK_PRIMITIVE_TRIANGLES && numIndices % 3 != 0) ||
+		     (pMesh->m_iPrimitiveType != AGK_PRIMITIVE_TRIANGLES && numIndices < 3) ||
+		     (numIndices > 0 && !pIndices && numIndices != pDataMesh->m_iNumRawVertices) )
+		{
+			outFile.Close();
+			agk::Error( "Failed to save OBJ, mesh has an invalid triangle index list" );
+			return;
+		}
+
+		uint32_t numFaces = pMesh->m_iPrimitiveType == AGK_PRIMITIVE_TRIANGLES ? numIndices/3 : numIndices-2;
+		if ( numFaces > 0 )
+		{
+			uString groupName;
+			const uString *pMeshName = pMesh->GetName();
+			if ( pMeshName && pMeshName->GetLength() > 0 ) groupName.SetStr( *pMeshName );
+			else groupName.Format( "Mesh_%u", meshIndex );
+			uString safeGroupName;
+			MakeOBJSafeIdentifier( groupName.GetStr(), safeGroupName );
+			uString groupLine;
+			groupLine.Format( "g %s", safeGroupName.GetStr() );
+			outFile.WriteLine( groupLine );
+
+			uString useMaterial;
+			useMaterial.Format( "usemtl AGKMaterial%u", meshIndex );
+			outFile.WriteLine( useMaterial );
+		}
+
+		for ( uint32_t face = 0; face < numFaces; ++face )
+		{
+			uint32_t indices[3];
+			if ( pMesh->m_iPrimitiveType == AGK_PRIMITIVE_TRIANGLES )
+			{
+				for ( int corner = 0; corner < 3; ++corner )
+				{
+					uint32_t index = face*3+corner;
+					indices[ corner ] = pIndices ? pIndices[ index ] : index;
+				}
+			}
+			else if ( pMesh->m_iPrimitiveType == AGK_PRIMITIVE_TRIANGLE_STRIP )
+			{
+				indices[0] = pIndices ? pIndices[ face ] : face;
+				if ( face & 1 )
+				{
+					indices[1] = pIndices ? pIndices[ face+2 ] : face+2;
+					indices[2] = pIndices ? pIndices[ face+1 ] : face+1;
+				}
+				else
+				{
+					indices[1] = pIndices ? pIndices[ face+1 ] : face+1;
+					indices[2] = pIndices ? pIndices[ face+2 ] : face+2;
+				}
+			}
+			else // triangle fan: first index is the center vertex
+			{
+				indices[0] = pIndices ? pIndices[0] : 0;
+				indices[1] = pIndices ? pIndices[face+1] : face+1;
+				indices[2] = pIndices ? pIndices[face+2] : face+2;
+			}
+			if ( indices[0] >= pDataMesh->m_iNumRawVertices || indices[1] >= pDataMesh->m_iNumRawVertices || indices[2] >= pDataMesh->m_iNumRawVertices )
+			{
+				outFile.Close();
+				agk::Error( "Failed to save OBJ, mesh index is out of range" );
+				return;
+			}
+			if ( indices[0] == indices[1] || indices[1] == indices[2] || indices[0] == indices[2] ) continue;
+			uString line;
+			if ( pUVs && pNormals ) line.Format( "f %u/%u/%u %u/%u/%u %u/%u/%u", vertexOffset+indices[0]+1, uvOffset+indices[0]+1, normalOffset+indices[0]+1, vertexOffset+indices[1]+1, uvOffset+indices[1]+1, normalOffset+indices[1]+1, vertexOffset+indices[2]+1, uvOffset+indices[2]+1, normalOffset+indices[2]+1 );
+			else if ( pUVs ) line.Format( "f %u/%u %u/%u %u/%u", vertexOffset+indices[0]+1, uvOffset+indices[0]+1, vertexOffset+indices[1]+1, uvOffset+indices[1]+1, vertexOffset+indices[2]+1, uvOffset+indices[2]+1 );
+			else if ( pNormals ) line.Format( "f %u//%u %u//%u %u//%u", vertexOffset+indices[0]+1, normalOffset+indices[0]+1, vertexOffset+indices[1]+1, normalOffset+indices[1]+1, vertexOffset+indices[2]+1, normalOffset+indices[2]+1 );
+			else line.Format( "f %u %u %u", vertexOffset+indices[0]+1, vertexOffset+indices[1]+1, vertexOffset+indices[2]+1 );
+			outFile.WriteLine( line.GetStr() );
+		}
+
+		vertexOffset += pDataMesh->m_iNumRawVertices;
+		if ( pUVs ) uvOffset += pDataMesh->m_iNumRawVertices;
+		if ( pNormals ) normalOffset += pDataMesh->m_iNumRawVertices;
+	}
+
+	outFile.Close();
+	mtlFile.Close();
 }
 
 void cObject3D::SetPosition( float x, float y, float z ) 

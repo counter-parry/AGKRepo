@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-      android:versionCode="51"
-      android:versionName="2.0.21" 
       android:installLocation="auto">
+    <!-- package name, versionCode and versionName are set in AGK2Template/build.gradle -->
     <uses-feature android:glEsVersion="0x00020000"></uses-feature>
     
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <!-- shared storage permissions have no effect on newer Android versions, apps use their own folders there -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Android 13+ requires this to show local notifications, ask with RequestPermission("PostNotifications") -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
@@ -19,7 +21,11 @@
     <application android:label="@string/app_name"
                  android:hasCode="true" 
                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen" 
-                 android:icon="@mipmap/ic_launcher">
+                 android:icon="@mipmap/ic_launcher"
+                 android:appCategory="game"
+                 android:enableOnBackInvokedCallback="false">
+        <!-- appCategory="game" keeps the requested orientation on tablets (Android 16/17 large screen rules) -->
+        <!-- enableOnBackInvokedCallback="false" keeps the back button delivered to the app as the escape key -->
                  
 
 
@@ -28,7 +34,7 @@
         
         <activity android:name="com.thegamecreators.agk_player.AGKActivity"
                   android:label="@string/app_name"
-                  android:configChanges="keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize"
+                  android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize"
                   android:screenOrientation="fullSensor"
                   android:launchMode="singleTask"
                   android:exported="true">
@@ -41,12 +47,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Amazon Appstore SDK in-app purchasing -->
         <receiver android:name="com.amazon.device.iap.ResponseReceiver"
-                  android:exported="true">
+                  android:exported="true"
+                  android:permission="com.amazon.inapp.purchasing.Permission.NOTIFY">
             <intent-filter>
-                <action
-                    android:name="com.amazon.inapp.purchasing.NOTIFY"
-                    android:permission="com.amazon.inapp.purchasing.Permission.NOTIFY" />
+                <action android:name="com.amazon.inapp.purchasing.NOTIFY" />
             </intent-filter>
         </receiver>
         
@@ -75,7 +81,8 @@
             </intent-filter>
         </receiver>
 
-        <receiver android:name="com.thegamecreators.agk_player.NotificationAlarmReceiver" />
+        <receiver android:name="com.thegamecreators.agk_player.NotificationAlarmReceiver"
+                  android:exported="false" />
 		
         <provider
             android:name="androidx.core.content.FileProvider"

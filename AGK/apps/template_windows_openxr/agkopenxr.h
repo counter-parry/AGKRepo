@@ -119,6 +119,8 @@ namespace agkopenxr
     bool GetRightHandTrackingActive();
 #define AGK_OPENXR_BODY_POSE_COMMANDS 1
     bool IsBodyTrackingSupported();
+    // Body joint positions are reported relative to the current tracking world offset.
+    void GetBodyTrackingWorldOffset(float *x, float *y, float *z);
     bool GetLeftUpperArmPosition(float *x, float *y, float *z);
     bool GetLeftLowerArmPosition(float *x, float *y, float *z);
     bool GetRightUpperArmPosition(float *x, float *y, float *z);

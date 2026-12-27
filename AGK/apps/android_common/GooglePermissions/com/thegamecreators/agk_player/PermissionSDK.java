@@ -39,6 +39,7 @@ public class PermissionSDK
             new AGKPermission( "Location", Manifest.permission.ACCESS_FINE_LOCATION ),
             new AGKPermission( "Camera", Manifest.permission.CAMERA ),
             new AGKPermission( "RecordAudio", Manifest.permission.RECORD_AUDIO ),
+            new AGKPermission( "PostNotifications", "android.permission.POST_NOTIFICATIONS" ), // Android 13+, granted automatically on older versions
     };
 
     public static void activityCallback( Activity act, int requestCode, int resultCode, Intent data )
@@ -69,6 +70,8 @@ public class PermissionSDK
             AGKHelper.ShowMessage( act, "Could not find permission" );
             return 0;
         }
+
+        if ( Build.VERSION.SDK_INT < 33 && g_Permissions[index].nameAndroid.equals("android.permission.POST_NOTIFICATIONS") ) return 2;
 
         if ( Build.VERSION.SDK_INT < 23 )
         {
@@ -112,6 +115,8 @@ public class PermissionSDK
                 AGKHelper.ShowMessage( act, "Could not find permission" );
                 return;
             }
+
+            if ( Build.VERSION.SDK_INT < 33 && g_Permissions[index].nameAndroid.equals("android.permission.POST_NOTIFICATIONS") ) return;
 
             // allow multiple calls just in case one gets stuck
             //if ( g_Permissions[index].asked == PermissionAsk.ASKING ) return;

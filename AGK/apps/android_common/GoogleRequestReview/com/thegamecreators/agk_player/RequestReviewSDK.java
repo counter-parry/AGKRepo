@@ -16,7 +16,7 @@ public class RequestReviewSDK
     {
         if ( reviewManager == null ) reviewManager = ReviewManagerFactory.create( g_pAct );
 
-        com.google.android.play.core.tasks.Task<ReviewInfo> request = reviewManager.requestReviewFlow();
+        com.google.android.gms.tasks.Task<ReviewInfo> request = reviewManager.requestReviewFlow();
         request.addOnCompleteListener(task -> {
             if (task.isSuccessful()) {
                 Log.i("RateApp", "Starting review process");

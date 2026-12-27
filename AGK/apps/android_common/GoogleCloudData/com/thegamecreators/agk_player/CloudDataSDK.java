@@ -2,28 +2,24 @@ package com.thegamecreators.agk_player;
 
 import static com.thegamecreators.agk_player.AGKHelper.g_pAct;
 
-import android.accounts.Account;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.SharedPreferences;
 import android.util.Log;
 
-import androidx.annotation.NonNull;
-
-import com.google.android.gms.auth.api.signin.GoogleSignIn;
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
-import com.google.android.gms.auth.api.signin.GoogleSignInClient;
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
-import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes;
+import com.google.android.gms.auth.api.identity.AuthorizationRequest;
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.Scope;
-import com.google.android.gms.tasks.OnCompleteListener;
-import com.google.android.gms.tasks.Task;
-import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential;
+import com.google.android.gms.tasks.Tasks;
 import com.google.api.client.http.ByteArrayContent;
+import com.google.api.client.http.HttpRequest;
+import com.google.api.client.http.HttpRequestInitializer;
 import com.google.api.client.http.javanet.NetHttpTransport;
-import com.google.api.client.json.jackson2.JacksonFactory;
+import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.services.drive.Drive;
 import com.google.api.services.drive.model.File;
 import com.google.api.services.drive.model.FileList;
@@ -50,8 +46,9 @@ public class CloudDataSDK
     public static int g_iCloudDataChanged = 0;
     public static int g_iCloudDataStatus = 0;
     public static int g_iCloudDataStatusInProgess = 0;
-    public static GoogleSignInClient g_GoogleSignIn = null;
-    public static GoogleSignInAccount g_GoogleAccount = null;
+    // Google Sign-In was removed from Play services auth 22, Drive access now uses the Identity AuthorizationClient
+    static final String DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+    static volatile String g_sAccessToken = null;
     public static Activity g_pCloudActivity = null;
     public static Date g_CloudLastChecked = null;
     public static Timer g_CloudRefreshTimer = null;
@@ -61,16 +58,55 @@ public class CloudDataSDK
 
     public static void activityCallback( Activity act, int requestCode, int resultCode, Intent data )
     {
-        Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
+        if ( resultCode != Activity.RESULT_OK || data == null )
+        {
+            Log.e("Google Drive", "User cancelled Drive authorization");
+            g_iCloudDataStatus = -1;
+            return;
+        }
+
         try {
-            g_GoogleAccount = task.getResult(ApiException.class);
-            FinishCloudDataSetup(task);
+            AuthorizationResult result = Identity.getAuthorizationClient(act).getAuthorizationResultFromIntent(data);
+            HandleAuthorization( result );
         } catch (ApiException e) {
-            Log.e("Google Sign In", "Failed to sign in, error code: " + e.getStatusCode());
-            if (e.getStatusCode() == GoogleSignInStatusCodes.SIGN_IN_CANCELLED)
-                g_iCloudDataStatus = -1;
-            else if (e.getStatusCode() != GoogleSignInStatusCodes.SIGN_IN_CURRENTLY_IN_PROGRESS)
-                g_iCloudDataStatus = -2;
+            Log.e("Google Drive", "Failed to authorize, error code: " + e.getStatusCode());
+            g_iCloudDataStatus = -2;
+        }
+    }
+
+    static AuthorizationRequest GetDriveAuthorizationRequest()
+    {
+        return AuthorizationRequest.builder()
+                .setRequestedScopes( Collections.singletonList( new Scope(DRIVE_APPDATA_SCOPE) ) )
+                .build();
+    }
+
+    static void HandleAuthorization( AuthorizationResult result )
+    {
+        if ( result == null || result.getAccessToken() == null )
+        {
+            Log.e("Google Drive", "Authorization did not return an access token");
+            g_iCloudDataStatus = -2;
+            return;
+        }
+
+        g_sAccessToken = result.getAccessToken();
+        FinishCloudDataSetup();
+    }
+
+    // Access tokens expire after about an hour, this silently gets a new one once the user has granted access.
+    // Must not be called on the main thread.
+    static boolean RefreshAccessToken()
+    {
+        if ( g_pCloudActivity == null ) return false;
+        try {
+            AuthorizationResult result = Tasks.await( Identity.getAuthorizationClient(g_pCloudActivity).authorize( GetDriveAuthorizationRequest() ) );
+            if ( result.hasResolution() || result.getAccessToken() == null ) return false;
+            g_sAccessToken = result.getAccessToken();
+            return true;
+        } catch (Exception e) {
+            Log.e("Google Drive", "Failed to refresh access token: " + e.toString());
+            return false;
         }
     }
 
@@ -110,46 +146,26 @@ public class CloudDataSDK
         g_pCloudActivity = act;
         if ( g_CloudLastChecked == null ) g_CloudLastChecked = new Date(0);
 
-        if ( g_GoogleSignIn == null )
+        if ( g_sAccessToken == null )
         {
-            GoogleSignInOptions signInOptions = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-                    .requestScopes(new Scope("https://www.googleapis.com/auth/drive.appdata"))
-                    .requestEmail()
-                    .build();
-            g_GoogleSignIn = GoogleSignIn.getClient(act, signInOptions);
-        }
-
-        if ( g_GoogleAccount == null )
-        {
-            Task<GoogleSignInAccount> task = g_GoogleSignIn.silentSignIn();
-            if (task.isSuccessful())
-            {
-                g_GoogleAccount = task.getResult();
-                FinishCloudDataSetup( task );
-            }
-            else {
-                task.addOnCompleteListener(new OnCompleteListener<GoogleSignInAccount>() {
-                    @Override
-                    public void onComplete(@NonNull Task<GoogleSignInAccount> task) {
+            Identity.getAuthorizationClient(act).authorize( GetDriveAuthorizationRequest() )
+                .addOnSuccessListener( result -> {
+                    if ( result.hasResolution() )
+                    {
+                        Log.i("Google Drive", "Prompting user to allow Drive access");
                         try {
-                            g_GoogleAccount = task.getResult(ApiException.class);
-                            FinishCloudDataSetup( task );
-                        }
-                        catch (ApiException apiException)
-                        {
-                            if (apiException.getStatusCode() == GoogleSignInStatusCodes.SIGN_IN_REQUIRED) {
-                                Log.i("Google Sign In", "Prompting user to sign in");
-                                Intent signInIntent = g_GoogleSignIn.getSignInIntent();
-                                act.startActivityForResult( signInIntent, 10003 );
-                            }
-                            else
-                            {
-                                Log.e("Google Sign In", "Failed to sign in user: " + apiException.toString());
-                            }
+                            act.startIntentSenderForResult( result.getPendingIntent().getIntentSender(), 10003, null, 0, 0, 0 );
+                        } catch (IntentSender.SendIntentException e) {
+                            Log.e("Google Drive", "Failed to show authorization prompt: " + e.toString());
+                            g_iCloudDataStatus = -2;
                         }
                     }
+                    else HandleAuthorization( result );
+                })
+                .addOnFailureListener( e -> {
+                    Log.e("Google Drive", "Failed to authorize: " + e.toString());
+                    g_iCloudDataStatus = -2;
                 });
-            }
         }
     }
 
@@ -244,7 +260,7 @@ public class CloudDataSDK
         edit.apply();
     }
 
-    public static void FinishCloudDataSetup( Task<GoogleSignInAccount> signInTask )
+    public static void FinishCloudDataSetup()
     {
         Log.i("Cloud Data", "Finishing cloud data setup");
         if ( g_iCloudDataStatusInProgess == 1 || g_iCloudDataStatus == 1 ) return;
@@ -252,18 +268,19 @@ public class CloudDataSDK
 
         Log.i("Cloud Data", "Finishing cloud data setup2");
 
-        List<String> permissions = new ArrayList<String>();
-        permissions.add("https://www.googleapis.com/auth/drive.appdata");
-        GoogleAccountCredential accountCredential = GoogleAccountCredential.usingOAuth2( g_pCloudActivity, permissions );
-        Account account = g_GoogleAccount.getAccount();
-        if ( account == null )
-        {
-            Log.e( "Cloud Data", "Account is null" );
-            g_iCloudDataStatusInProgess = 0;
-            g_iCloudDataStatus = -1;
-            return;
-        }
-        accountCredential.setSelectedAccount( account );
+        HttpRequestInitializer accountCredential = new HttpRequestInitializer() {
+            @Override
+            public void initialize( HttpRequest request ) {
+                request.getHeaders().setAuthorization( "Bearer " + g_sAccessToken );
+                request.setUnsuccessfulResponseHandler( (req, response, supportsRetry) -> {
+                    if ( response.getStatusCode() == 401 && supportsRetry && RefreshAccessToken() ) {
+                        req.getHeaders().setAuthorization( "Bearer " + g_sAccessToken );
+                        return true;
+                    }
+                    return false;
+                });
+            }
+        };
 
         NetHttpTransport HTTP_TRANSPORT = new com.google.api.client.http.javanet.NetHttpTransport();
         if ( HTTP_TRANSPORT == null )
@@ -274,7 +291,7 @@ public class CloudDataSDK
             return;
         }
 
-        g_DriveService = new Drive.Builder( HTTP_TRANSPORT, JacksonFactory.getDefaultInstance(), accountCredential )
+        g_DriveService = new Drive.Builder( HTTP_TRANSPORT, GsonFactory.getDefaultInstance(), accountCredential )
                 .setApplicationName( g_pCloudActivity.getPackageName() )
                 .build();
         if ( g_DriveService == null )

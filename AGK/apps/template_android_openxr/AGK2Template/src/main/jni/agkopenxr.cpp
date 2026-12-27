@@ -763,10 +763,13 @@ namespace agkopenxr
                     XR_FAILED(xrGetInstanceProcAddr(m_instance, "xrResumeSimultaneousHandsAndControllersTrackingMETA", (PFN_xrVoidFunction *)&resume)) || !resume)
                 {
                     XR_MESSAGE("Simultaneous hands/controllers unavailable on this system.");
-                    return 0;
                 }
-                XrSimultaneousHandsAndControllersTrackingResumeInfoMETA info{XR_TYPE_SIMULTANEOUS_HANDS_AND_CONTROLLERS_TRACKING_RESUME_INFO_META};
-                if (XR_FAILED(resume(m_session, &info))) return 0;
+                else
+                {
+                    XrSimultaneousHandsAndControllersTrackingResumeInfoMETA info{XR_TYPE_SIMULTANEOUS_HANDS_AND_CONTROLLERS_TRACKING_RESUME_INFO_META};
+                    m_SimultaneousActive = XR_SUCCEEDED(resume(m_session, &info));
+                    if (!m_SimultaneousActive) XR_MESSAGE("Using ordinary hand tracking after simultaneous tracking failed to start.");
+                }
             }
 			m_HandTrackingEnabled = true;
 			XR_MESSAGE("EnableHandTracking: direct hand tracking enabled.");
@@ -775,7 +778,7 @@ namespace agkopenxr
 
 		void DisableHandTracking()
 		{
-            if (m_HandTrackingEnabled && m_SimultaneousSupported)
+            if (m_SimultaneousActive)
             {
                 PFN_xrPauseSimultaneousHandsAndControllersTrackingMETA pause = nullptr;
                 if (XR_SUCCEEDED(xrGetInstanceProcAddr(m_instance, "xrPauseSimultaneousHandsAndControllersTrackingMETA", (PFN_xrVoidFunction *)&pause)) && pause)
@@ -784,6 +787,7 @@ namespace agkopenxr
                     if (XR_FAILED(pause(m_session, &info))) XR_MESSAGE("Could not pause simultaneous hands/controllers.");
                 }
             }
+            m_SimultaneousActive = false;
 			m_HandTrackingEnabled = false;
             m_HandTrackingActive[0] = m_HandTrackingActive[1] = false;
 			SetHandUnavailable(0);
@@ -1797,12 +1801,6 @@ namespace agkopenxr
 
             for (int hand = 0; hand < 2; ++hand)
             {
-                // A held controller owns this side; hand joints must not overwrite it.
-                XrInteractionProfileState profile{XR_TYPE_INTERACTION_PROFILE_STATE};
-                if ((hand == 0 ? m_LeftResponding : m_RightResponding) &&
-                    XR_SUCCEEDED(xrGetCurrentInteractionProfile(m_session, m_handPaths[hand], &profile)) &&
-                    profile.interactionProfile == CreateXrPath("/interaction_profiles/oculus/touch_controller")) continue;
-                SetHandUnavailable(hand);
                 if (m_handTrackers[hand] == XR_NULL_HANDLE) continue;
 
                 XrHandJointLocationEXT joints[XR_HAND_JOINT_COUNT_EXT] = {};
@@ -1816,7 +1814,6 @@ namespace agkopenxr
                 XrResult result = g_xrLocateHandJointsEXT(m_handTrackers[hand], &locateInfo, &locations);
                 if (result != XR_SUCCESS || !locations.isActive)
                 {
-                    SetHandUnavailable(hand);
                     continue;
                 }
 
@@ -1828,11 +1825,8 @@ namespace agkopenxr
                 const XrHandJointLocationEXT &ringTip = joints[XR_HAND_JOINT_RING_TIP_EXT];
                 const XrHandJointLocationEXT &littleTip = joints[XR_HAND_JOINT_LITTLE_TIP_EXT];
                 const XrSpaceLocationFlags poseFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-                if ((palm.locationFlags & poseFlags) != poseFlags ||
-                    (palm.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) == 0 ||
-                    (palm.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT) == 0)
+                if ((palm.locationFlags & poseFlags) != poseFlags)
                 {
-                    SetHandUnavailable(hand);
                     continue;
                 }
 
@@ -1897,7 +1891,6 @@ namespace agkopenxr
                     m_LeftHand_Grip_Button = grip;
                     m_LeftHand_X_Button = indexPinch > 0.8f;
                     m_LeftHand_Y_Button = middlePinch > 0.8f;
-                    m_LeftHand_Thumbstick_X = m_LeftHand_Thumbstick_Y = 0.0f;
                     m_LeftHand_Thumbstick_Click = m_LeftHand_Menu_Button = false;
                 }
                 else
@@ -1906,7 +1899,6 @@ namespace agkopenxr
                     m_RightHand_Grip_Button = grip;
                     m_RightHand_A_Button = indexPinch > 0.8f;
                     m_RightHand_B_Button = middlePinch > 0.8f;
-                    m_RightHand_Thumbstick_X = m_RightHand_Thumbstick_Y = 0.0f;
                     m_RightHand_Thumbstick_Click = m_RightHand_Home_Button = false;
                 }
             }
@@ -2530,7 +2522,7 @@ namespace agkopenxr
         {
             XR_MESSAGE("-- Destroy Session: Start --------------------------------------------------");
             #ifdef _ANDROID_
-            if (m_HandTrackingEnabled && m_SimultaneousSupported)
+            if (m_SimultaneousActive)
             {
                 PFN_xrPauseSimultaneousHandsAndControllersTrackingMETA pause = nullptr;
                 if (XR_SUCCEEDED(xrGetInstanceProcAddr(m_instance, "xrPauseSimultaneousHandsAndControllersTrackingMETA", (PFN_xrVoidFunction *)&pause)) && pause)
@@ -2539,6 +2531,7 @@ namespace agkopenxr
                     if (XR_FAILED(pause(m_session, &info))) XR_MESSAGE("Could not pause simultaneous hands/controllers.");
                 }
             }
+            m_SimultaneousActive = false;
 			m_HandTrackingEnabled = false;
             m_HandTrackingActive[0] = m_HandTrackingActive[1] = false;
             #endif
@@ -3473,14 +3466,24 @@ namespace agkopenxr
                     break;
                 }
                 case APP_CMD_TERM_WINDOW:
+
                 {
+
                     #ifdef _XR_DEBUGGING_
+
                     XR_MESSAGE("APP_CMD_TERM_WINDOW");
+
                     #endif
 
+
+                    // Android may drop this window while the headset is removed. Keep the native app alive.
+
                     appState->nativeWindow = nullptr;
-                    setopenxrstatus(Shutdown_Status);
+
+                    appState->animating = 0;
+
                     break;
+
                 }
                 case APP_CMD_INPUT_CHANGED:
                 {
@@ -4949,6 +4952,7 @@ namespace agkopenxr
         bool m_bodyActive = false;
         bool m_HandTrackingActive[2] = {false, false};
         bool m_SimultaneousSupported = false;
+        bool m_SimultaneousActive = false;
 #endif
 
         XrAction    m_LeftHand_X_Button_Action;
@@ -5365,6 +5369,12 @@ namespace agkopenxr
 	bool GetLeftHandTrackingActive() { return openxrapp.GetLeftHandTrackingActive(); }
 	bool GetRightHandTrackingActive() { return openxrapp.GetRightHandTrackingActive(); }
     bool IsBodyTrackingSupported() { return openxrapp.IsBodyTrackingSupported(); }
+    void GetBodyTrackingWorldOffset(float *x, float *y, float *z)
+    {
+        if (x) *x = openxrapp.m_Offset.x;
+        if (y) *y = openxrapp.m_Offset.y;
+        if (z) *z = openxrapp.m_Offset.z;
+    }
     bool GetLeftUpperArmPosition(float *x,float *y,float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_LEFT_ARM_UPPER_FB,x,y,z); }
     bool GetLeftLowerArmPosition(float *x,float *y,float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_LEFT_ARM_LOWER_FB,x,y,z); }
     bool GetRightUpperArmPosition(float *x,float *y,float *z) { return openxrapp.GetBodyJointPosition(XR_BODY_JOINT_RIGHT_ARM_UPPER_FB,x,y,z); }
@@ -5428,6 +5438,12 @@ namespace agkopenxr
     bool GetLeftHandTrackingActive() { return false; }
     bool GetRightHandTrackingActive() { return false; }
     bool IsBodyTrackingSupported() { return false; }
+    void GetBodyTrackingWorldOffset(float *x, float *y, float *z)
+    {
+        if (x) *x = 0.0f;
+        if (y) *y = 0.0f;
+        if (z) *z = 0.0f;
+    }
     static bool BodyPoseUnavailable(float *x, float *y, float *z)
     {
         if (x) *x = 0.0f;

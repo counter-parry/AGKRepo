@@ -44417,7 +44417,10 @@ void agk::LoadObjectWithChildren( uint32_t objID, const char* szFilename )
 
 //****f* 3D/Objects/SaveObject
 // FUNCTION
-//   Not yet functional.
+//   Saves static triangle, strip, and fan geometry to an OBJ file and a companion MTL file.
+//   World transforms are baked into vertices; normals, primary UVs, object colors,
+//   and available mesh diffuse textures, including atlas sub-images, are copied beside the OBJ and referenced by the MTL.
+//   Unsafe characters in mesh group names are replaced, and unsafe sidecar filename characters are percent-encoded.
 // INPUTS
 //   objID -- The ID of the object to save.
 //   szFilename -- The file name to use for the new file.

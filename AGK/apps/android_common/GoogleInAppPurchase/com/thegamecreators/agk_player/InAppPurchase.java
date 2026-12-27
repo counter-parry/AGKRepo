@@ -14,12 +14,14 @@ import com.android.billingclient.api.BillingFlowParams;
 import com.android.billingclient.api.BillingResult;
 import com.android.billingclient.api.ConsumeParams;
 import com.android.billingclient.api.ConsumeResponseListener;
+import com.android.billingclient.api.PendingPurchasesParams;
 import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.ProductDetailsResponseListener;
 import com.android.billingclient.api.Purchase;
 import com.android.billingclient.api.PurchasesResponseListener;
 import com.android.billingclient.api.PurchasesUpdatedListener;
 import com.android.billingclient.api.QueryProductDetailsParams;
+import com.android.billingclient.api.QueryProductDetailsResult;
 import com.android.billingclient.api.QueryPurchasesParams;
 
 //added by dw for 7.1.1
@@ -28,9 +30,9 @@ import com.android.billingclient.api.ProductDetails.PricingPhases;
 import com.android.billingclient.api.ProductDetails.SubscriptionOfferDetails;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
-import com.google.common.collect.ImmutableList;
 import com.thegamecreators.agk_player.AGKHelper;
 
 public class InAppPurchase
@@ -72,8 +74,13 @@ public class InAppPurchase
 
     static ProductDetailsResponseListener billingProductListener = new ProductDetailsResponseListener() {
         @Override
-        public void onProductDetailsResponse(BillingResult billingResult, List<ProductDetails> list)
+        public void onProductDetailsResponse(BillingResult billingResult, QueryProductDetailsResult queryResult)
         {
+            // Billing Library 8 returns a result object; products Play could not fetch are listed separately
+            List<ProductDetails> list = (queryResult != null) ? queryResult.getProductDetailsList() : null;
+            if ( queryResult != null && queryResult.getUnfetchedProductList() != null && !queryResult.getUnfetchedProductList().isEmpty() ) {
+                Log.w("IAP", "Products that could not be fetched: " + queryResult.getUnfetchedProductList().size());
+            }
             if ( billingResult.getResponseCode() != BillingClient.BillingResponseCode.OK ) {
                 Log.e("IAP","Failed to query products: " + billingResult.getResponseCode() +", " + billingResult.getDebugMessage() );
                 g_iIAPStatus = IAPSetupState.FAILED;
@@ -363,7 +370,7 @@ public class InAppPurchase
         if ( billingClient == null ) {
             billingClient = BillingClient.newBuilder(act)
                     .setListener(billingPurchaseListener)
-                    .enablePendingPurchases()
+                    .enablePendingPurchases( PendingPurchasesParams.newBuilder().enableOneTimeProducts().build() )
                     .build();
         }
 
@@ -473,7 +480,7 @@ public class InAppPurchase
                 product.planToken = "";
 
                 BillingFlowParams billingFlowParams = BillingFlowParams.newBuilder()
-                        .setProductDetailsParamsList(ImmutableList.of(newProduct.build()))
+                        .setProductDetailsParamsList(Collections.singletonList(newProduct.build()))
                         .build();
 
                 BillingResult result = billingClient.launchBillingFlow(AGKHelper.g_pAct, billingFlowParams);

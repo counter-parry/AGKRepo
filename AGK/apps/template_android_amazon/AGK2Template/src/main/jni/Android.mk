@@ -74,6 +74,9 @@ LOCAL_STATIC_LIBRARIES := AGKAndroid AGKBullet AGKAssimp AGKCurl android_native_
 LOCAL_CFLAGS += -DIDE_ANDROID -O3 -fsigned-char
 LOCAL_CPPFLAGS += -fexceptions -std=c++11
 
+# align ELF segments to 16 KB so the library loads on 16 KB page size devices
+LOCAL_LDFLAGS += -Wl,-z,max-page-size=16384
+
 # use arm instead of thumb instructions
 LOCAL_ARM_MODE := arm
 

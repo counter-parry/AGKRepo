@@ -563,10 +563,15 @@ static void engine_handle_cmd(struct android_app* app, int32_t cmd)
 			}
             break;
         case APP_CMD_TERM_WINDOW:
-        	LOGI("Window Terminate");
-            // The window is being hidden or closed, clean it up.
-        	//engine_term_display(engine);
-			setopenxrstatus(Shutdown_Status);
+
+            LOGI("Window Terminate");
+
+            // The window can return when the headset is worn again; keep the app alive.
+
+            engine->nativeWindow = NULL;
+
+            engine->animating = 0;
+
             break;
         case APP_CMD_GAINED_FOCUS:
         	LOGI("Gained Focus");

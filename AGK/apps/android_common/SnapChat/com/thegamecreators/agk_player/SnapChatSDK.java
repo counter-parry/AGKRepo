@@ -5,7 +5,6 @@ import android.util.Log;
 
 import com.snap.creativekit.SnapCreative;
 import com.snap.creativekit.api.SnapCreativeKitApi;
-import com.snap.creativekit.exceptions.SnapMediaSizeException;
 import com.snap.creativekit.exceptions.SnapStickerSizeException;
 import com.snap.creativekit.media.SnapMediaFactory;
 import com.snap.creativekit.media.SnapPhotoFile;
@@ -53,11 +52,10 @@ public class SnapChatSDK
             SnapCreativeKitApi snapCreativeKitApi = SnapCreative.getApi( act );
             SnapMediaFactory snapMediaFactory = SnapCreative.getMediaFactory( act );
 
-            SnapPhotoFile photoFile;
-            try {
-                photoFile = snapMediaFactory.getSnapPhotoFromFile( new File(image) );
-            } catch (SnapMediaSizeException e) {
-                Log.e("SnapChat API", "Photo file is too large");
+            // Creative Kit 3 no longer throws for large photos, it returns null if the file cannot be used
+            SnapPhotoFile photoFile = snapMediaFactory.getSnapPhotoFromFile( new File(image) );
+            if ( photoFile == null ) {
+                Log.e("SnapChat API", "Photo file could not be used");
                 return;
             }
 
