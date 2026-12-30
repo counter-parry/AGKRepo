@@ -1556,12 +1556,23 @@ int OpenGL2Renderer::DrawVertices( void *pCommandBuffer, void *pResVertices, int
 	if ( m_iVBOPtrSetup == 0 )
 	{
 		// vertex layout
+		// DireRPG fix (2026-12-29): arrays enabled for an earlier shader were never disabled. A shader with fewer
+		// attributes (full screen shaders) then drew with stale arrays whose buffers may be deleted, and the NVIDIA
+		// driver read from address 0 + offset (access violation in nvoglv64.dll). Disable the ones this shader does not use.
+		uint32_t iNewAttribMask = 0;
 		for( uint32_t i = 0; i < m_pCurrAGKShader->GetNumAttributes(); i++ )
 		{
 			AGKShaderAttrib *pAttrib = m_pCurrAGKShader->GetAttribute( i );
 			glVertexAttribPointer( pAttrib->m_iLocation, pAttrib->m_iComponents, GL_FLOAT, GL_FALSE, m_pCurrVertexLayout->m_iVertexSize, (void*) m_pCurrVertexLayout->m_pOffsets[i] ); 
 			glEnableVertexAttribArray( pAttrib->m_iLocation );
+			if ( pAttrib->m_iLocation < 32 ) iNewAttribMask |= (1u << pAttrib->m_iLocation );
 		}
+		uint32_t iStaleAttribs = m_iEnabledAttribMask & ~iNewAttribMask;
+		for( uint32_t i = 0; iStaleAttribs != 0 && i < 32; i++ )
+		{
+			if ( iStaleAttribs & (1u << i) ) { glDisableVertexAttribArray( i ); iStaleAttribs &= ~(1u << i); }
+		}
+		m_iEnabledAttribMask = iNewAttribMask;
 		m_iVBOPtrSetup = 1;
 	}
 

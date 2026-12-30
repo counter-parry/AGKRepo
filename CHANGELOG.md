@@ -105,3 +105,8 @@ This log covers additions and fixes in the CounterParry fork after the GitHub `m
 - Chartboost moved to SDK 9.14.1 with the new `Interstitial`/`Rewarded` API; the public `ChartboostSDK` methods are unchanged. The Amazon template now uses Amazon Appstore SDK 3.0.9 in place of the standalone IAP 2.0 jar.
 - Manifests: `appCategory="game"`, the predictive-back opt-out (so the back key still reaches AGK as Escape), `POST_NOTIFICATIONS` with a `PostNotifications` permission name, capped storage permissions, and receivers and services that are no longer exported.
 - Validation: both templates built release APKs, and Google also built an AAB, from clean copies with `./gradlew`. `zipalign -c -P 16` passed, all arm64-v8a libraries have 16 KB alignment, and targetSdk is 37. No device runtime test was performed.
+
+## 2026-12-29 — OpenGL vertex attribute arrays disabled when a shader stops using them
+
+- `renderer/OpenGL2/OpenGL2.cpp` / `OpenGL2.h` and `renderer/OpenGLES2/OpenGL_ES2.cpp` / `OpenGL_ES2.h`: `DrawVertices()` enabled the vertex attribute arrays of each shader but never disabled any. After a shader with many attributes, a shader with fewer (for example a full screen quad) drew with stale arrays still pointing at buffers that could already be deleted; the NVIDIA Windows driver then read near address 0 (access violation in `nvoglv64.dll`). The renderer now keeps a mask of enabled locations (0–31) and disables those the current shader does not use.
+- Verification: compiled for Linux (`libAGKLinux.a` member replaced). Windows not built here.

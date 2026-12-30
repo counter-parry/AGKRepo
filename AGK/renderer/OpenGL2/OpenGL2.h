@@ -135,6 +135,7 @@ namespace AGK
 			uint32_t m_iCurrTexture[ AGK_OPENGL2_MAX_TEXTURE_STAGES ] = { 0 };
 			uint32_t m_iCurrentBoundVBO = 0;
 			uint32_t m_iVBOPtrSetup = 0;
+			uint32_t m_iEnabledAttribMask = 0; // DireRPG fix: vertex attribute arrays currently enabled (locations 0-31)
 			uint32_t m_iCurrentBoundIndexVBO = 0;
 
 			OpenGL2FrameBuffer *m_pCurrFrameBuffer = 0;
