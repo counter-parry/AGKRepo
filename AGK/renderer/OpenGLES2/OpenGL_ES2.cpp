@@ -1624,6 +1624,11 @@ int OpenGLES2Renderer::DeleteVertices( void *pResource )
 }
 
 // pCommandBuffer is not used in OpenGL
+// DireRPG fix (2026-12-31): the enabled vertex attribute mask lives here, not in the renderer class. A class
+// member changed sizeof(renderer) while only this object was rebuilt, so the platform core allocated the old size
+// and the constructor/BindPipeline wrote past the end (heap corruption). One renderer exists, so a file static is enough.
+static uint32_t g_iDireEnabledAttribMask = 0;
+
 int OpenGLES2Renderer::DrawVertices( void *pCommandBuffer, void *pResVertices, int count )
 {
 	if ( !pResVertices ) return APP_ERROR_UNKNOWN;
@@ -1654,12 +1659,12 @@ int OpenGLES2Renderer::DrawVertices( void *pCommandBuffer, void *pResVertices, i
 			glEnableVertexAttribArray( pAttrib->m_iLocation );
 			if ( pAttrib->m_iLocation < 32 ) iNewAttribMask |= (1u << pAttrib->m_iLocation );
 		}
-		uint32_t iStaleAttribs = m_iEnabledAttribMask & ~iNewAttribMask;
+		uint32_t iStaleAttribs = g_iDireEnabledAttribMask & ~iNewAttribMask;
 		for( uint32_t i = 0; iStaleAttribs != 0 && i < 32; i++ )
 		{
 			if ( iStaleAttribs & (1u << i) ) { glDisableVertexAttribArray( i ); iStaleAttribs &= ~(1u << i); }
 		}
-		m_iEnabledAttribMask = iNewAttribMask;
+		g_iDireEnabledAttribMask = iNewAttribMask;
 		m_iVBOPtrSetup = 1;
 	}
 

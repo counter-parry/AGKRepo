@@ -106,7 +106,30 @@ This log covers additions and fixes in the CounterParry fork after the GitHub `m
 - Manifests: `appCategory="game"`, the predictive-back opt-out (so the back key still reaches AGK as Escape), `POST_NOTIFICATIONS` with a `PostNotifications` permission name, capped storage permissions, and receivers and services that are no longer exported.
 - Validation: both templates built release APKs, and Google also built an AAB, from clean copies with `./gradlew`. `zipalign -c -P 16` passed, all arm64-v8a libraries have 16 KB alignment, and targetSdk is 37. No device runtime test was performed.
 
+## 2026-12-27 — VR template completion and recovery of unpublished fixes (counter-parry/AGKRepo fork only)
+
+- Pushed three commits to github.com/counter-parry/AGKRepo `main` (8de8cbb4, 2d4cbcd4, ec56f2ad). Nothing was sent to the original Dark-Basic-Software-Limited/AGKRepo (still at 97f851f2; no pull request). The local `cp` remote's push URL is disabled.
+- VR (`template_android_openxr`): Meta OpenXR SDK v85 readmes; Gradle 7.5 wrapper jar/properties and matching gradlew scripts; `libandroid_player.so` (arm64-v8a, armeabi-v7a) rebuilt with NDK 27.0.11718014 from current sources, including body tracking. The rebuilt library was also copied into the development and staging trees.
+- Recovered changes that had never been published: `libAGKAndroid.a` (Vorbis 1.3.7), the interpreter players (amazon/google/google_native/google_noads/ouya/google_compiler), the Ouya template player, the CompilerNew `libAGKCompiler.a` files, the `Wrapper.cpp` SaveObject documentation, `.gitignore` build/signing-key ignores, and a README section on the store templates (three-way merged with the upstream README).
+- Excluded: FFVR/DireRPG content (including `delete_me`), `jniCompile_Desktop.bat` (personal path), `local.properties`, `*.user`, `Needed_Fixes.txt`.
+- Validation: audited every file in staging and dev against the fork. Remaining differences are older snapshot copies, whitespace only, or excluded files. `ndk-build` succeeded (only the existing Core.cpp warnings). The fork is 24 ahead / 0 behind the original.
+- Limitations: the OpenXR player is 4 KB aligned, which is fine for Quest sideload/Horizon Store but not for 16 KB-page devices. It has not been tested on a headset.
+
+## 2026-12-27 — Android interpreter players updated for 2026 store rules
+
+- Projects: `AGK/apps/interpreter_android_{google,google_noads,google_native,google_compiler,amazon,ouya}` (Gradle files, manifests, Gradle 9.9.4 wrappers, `jni/*.mk`, `jniLibs/*/libandroid_player.so`). Applied to the development and staging trees and pushed to github.com/counter-parry/AGKRepo `main` (60aa3fb8). Nothing was sent to the original AGKRepo.
+- Purpose: same rules as the store templates. AGP 9.5.3; compileSdk/targetSdk 37, minSdk 24; 16 KB page size support with players rebuilt on NDK r30; Billing 9, Play Games v2, In-App Review 2 (play:core removed), Ads 25.6, UMP 4, Firebase BoM 35, Chartboost 9, Creative Kit 3, Drive API 2.x, AppsFlyer 6.18.3 (7.x changed its API), Amazon Appstore SDK 3.0.9. Manifest updates match the templates. The compiler and native players got namespaces `agk_pocket` and `agk_native` so their R classes resolve. versionCodes are unchanged and moved into Gradle.
+- Validation: ndk-build succeeded for google/native/compiler (only the existing Core.cpp warnings); the Vorbis 1.3.7 marker is present. assembleRelease passed for all six and bundleRelease for google. All pass zipalign -P 16; libandroid_player.so is 0x4000 aligned; targetSdk 37; no play:core classes. Before overwriting, confirmed the dev/staging copies were unmodified originals.
+- Limitations: not tested on devices. Ouya hardware (Android 4.1) cannot run any of these players; the project is kept only so it builds. The AGK Classic IDE exporter (`AgkIde/Export.cpp`) still writes targetSdk 26 and was not changed. Two staging compiler `libandroid_player.so` files remain owned by root (chown not permitted).
+
 ## 2026-12-29 — OpenGL vertex attribute arrays disabled when a shader stops using them
 
 - `renderer/OpenGL2/OpenGL2.cpp` / `OpenGL2.h` and `renderer/OpenGLES2/OpenGL_ES2.cpp` / `OpenGL_ES2.h`: `DrawVertices()` enabled the vertex attribute arrays of each shader but never disabled any. After a shader with many attributes, a shader with fewer (for example a full screen quad) drew with stale arrays still pointing at buffers that could already be deleted; the NVIDIA Windows driver then read near address 0 (access violation in `nvoglv64.dll`). The renderer now keeps a mask of enabled locations (0–31) and disables those the current shader does not use.
 - Verification: compiled for Linux (`libAGKLinux.a` member replaced). Windows not built here.
+
+## 2026-12-31 — Heap overflow from the 2026-12-29 renderer fix removed
+
+- The 2026-12-29 fix added a member (`m_iEnabledAttribMask`) to `OpenGL2Renderer` and `OpenGLES2Renderer`, but only the renderer objects were rebuilt in the prebuilt libraries. `LinuxCore.cpp` / `AndroidCore.cpp` (which create the renderer with `new`) still used the old class size, so the constructor and `BindPipeline()` wrote past the end of the allocation: random heap corruption (glibc "corrupted size vs. prev_size", "double free or corruption") in Linux and Android apps.
+- Fix: the member is gone; `renderer/OpenGL2/OpenGL2.h` and `renderer/OpenGLES2/OpenGL_ES2.h` are back to the original files. The mask is a file static (`g_iDireEnabledAttribMask`) in `OpenGL2.cpp` and `OpenGL_ES2.cpp` (one renderer exists), so the 2026-12-29 behaviour is kept.
+- Rebuilt: the renderer object in `platform/android/jni/arm64-v8a/libAGKAndroid.a` and `armeabi-v7a/libAGKAndroid.a` (NDK 27 clang, same flags as before), and in the development tree's Linux `libAGKLinux.a`.
+- Verification: valgrind on the Linux app (see DireRPG CHANGELOG). Windows library not built here; any Windows library built with the 2026-12-29 header must be rebuilt as a whole.
